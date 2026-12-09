@@ -1,0 +1,95 @@
+# Baseline world: one ordinary 24-hour day, no incidents.
+# Calibration targets (DESIGN §6): technical declines mostly under 1% per bank with one or two
+# weaker banks; business declines around 5% or under; pending low single-digit %.
+# PSP and bank ids are synthetic: no real institution is modelled.
+# Times are IST (+05:30); probabilities are per attempt; money is paise; durations are ms.
+name: baseline
+description: Incident-free day with 4 PSPs and 8 banks, calibrated to public UPI aggregates.
+start: "2025-09-01T00:00:00+05:30"
+durationHours: 24
+intents: 1000000
+
+# NPCI peak hours (OC-215); arrivals and PSP load rise inside them.
+peakWindows:
+  - { from: "10:00", to: "13:00" }
+  - { from: "17:00", to: "21:30" }
+
+arrivals:
+  # Relative arrival rate per local hour 00..23.
+  hourlyShape: [0.35, 0.20, 0.12, 0.08, 0.07, 0.10, 0.25, 0.50, 0.80, 1.00, 1.15, 1.20,
+                1.20, 1.10, 1.00, 0.95, 1.00, 1.10, 1.20, 1.30, 1.30, 1.15, 0.90, 0.60]
+  peakMultiplier: 1.15
+
+methods:
+  - { method: UPI_INTENT,  share: 0.55, businessDeclineRate: 0.040, pendingMultiplier: 1.00, amountPaise: { median: 30000,  sigma: 1.2 } }
+  - { method: UPI_COLLECT, share: 0.15, businessDeclineRate: 0.065, pendingMultiplier: 1.00, amountPaise: { median: 50000,  sigma: 1.1 } }
+  - { method: CARD,        share: 0.20, businessDeclineRate: 0.050, pendingMultiplier: 0.15, amountPaise: { median: 150000, sigma: 1.0 } }
+  - { method: NETBANKING,  share: 0.10, businessDeclineRate: 0.045, pendingMultiplier: 0.40, amountPaise: { median: 250000, sigma: 1.0 } }
+
+amountBands:
+  - { name: small,  minPaise: 0,      businessDeclineMultiplier: 0.85 }  # under Rs 500
+  - { name: medium, minPaise: 50000,  businessDeclineMultiplier: 1.00 }  # Rs 500 - 5,000
+  - { name: large,  minPaise: 500000, businessDeclineMultiplier: 1.40 }  # Rs 5,000 and above
+
+psps:
+  - id: psp-a
+    feePaise: 150
+    latencyMs: { median: 900, sigma: 0.5 }
+    timeoutMs: 30000
+    timeoutRate: 0.0010
+    techDeclineRate: { UPI_COLLECT: 0.0025, UPI_INTENT: 0.0020, CARD: 0.0030, NETBANKING: 0.0035 }
+    pendingMultiplier: 1.0
+  - id: psp-b
+    feePaise: 120
+    latencyMs: { median: 1100, sigma: 0.6 }
+    timeoutMs: 30000
+    timeoutRate: 0.0015
+    techDeclineRate: { UPI_COLLECT: 0.0030, UPI_INTENT: 0.0025, CARD: 0.0025, NETBANKING: 0.0040 }
+    pendingMultiplier: 1.1
+  - id: psp-c
+    feePaise: 100
+    latencyMs: { median: 1400, sigma: 0.7 }
+    timeoutMs: 30000
+    timeoutRate: 0.0020
+    techDeclineRate: { UPI_COLLECT: 0.0035, UPI_INTENT: 0.0030, CARD: 0.0040, NETBANKING: 0.0045 }
+    pendingMultiplier: 1.2
+  - id: psp-d
+    feePaise: 180
+    latencyMs: { median: 800, sigma: 0.45 }
+    timeoutMs: 30000
+    timeoutRate: 0.0008
+    techDeclineRate: { UPI_COLLECT: 0.0015, UPI_INTENT: 0.0015, CARD: 0.0020, NETBANKING: 0.0030 }
+    pendingMultiplier: 0.9
+
+# Pending delay: most resolve in about a minute or two, some in ~15 minutes, a tail in hours.
+banks:
+  - { id: bank-a, share: 0.22, techDeclineRate: 0.0035, pendingRate: 0.020, pendingSuccessProbability: 0.72, statusApiCapacityPerSecond: 100,
+      pendingDelayMs: [ { weight: 0.80, median: 90000, sigma: 0.9 }, { weight: 0.15, median: 900000, sigma: 0.8 }, { weight: 0.05, median: 5400000, sigma: 0.6 } ] }
+  - { id: bank-b, share: 0.18, techDeclineRate: 0.0040, pendingRate: 0.022, pendingSuccessProbability: 0.70, statusApiCapacityPerSecond: 80,
+      pendingDelayMs: [ { weight: 0.80, median: 90000, sigma: 0.9 }, { weight: 0.15, median: 900000, sigma: 0.8 }, { weight: 0.05, median: 5400000, sigma: 0.6 } ] }
+  - { id: bank-c, share: 0.14, techDeclineRate: 0.0045, pendingRate: 0.025, pendingSuccessProbability: 0.68, statusApiCapacityPerSecond: 60,
+      pendingDelayMs: [ { weight: 0.78, median: 100000, sigma: 0.9 }, { weight: 0.16, median: 900000, sigma: 0.8 }, { weight: 0.06, median: 5400000, sigma: 0.6 } ] }
+  - { id: bank-d, share: 0.12, techDeclineRate: 0.0050, pendingRate: 0.020, pendingSuccessProbability: 0.70, statusApiCapacityPerSecond: 60,
+      pendingDelayMs: [ { weight: 0.80, median: 90000, sigma: 0.9 }, { weight: 0.15, median: 900000, sigma: 0.8 }, { weight: 0.05, median: 5400000, sigma: 0.6 } ] }
+  - { id: bank-e, share: 0.10, techDeclineRate: 0.0040, pendingRate: 0.028, pendingSuccessProbability: 0.66, statusApiCapacityPerSecond: 40,
+      pendingDelayMs: [ { weight: 0.76, median: 110000, sigma: 0.9 }, { weight: 0.17, median: 1000000, sigma: 0.8 }, { weight: 0.07, median: 5400000, sigma: 0.6 } ] }
+  - { id: bank-f, share: 0.08, techDeclineRate: 0.0055, pendingRate: 0.030, pendingSuccessProbability: 0.65, statusApiCapacityPerSecond: 30,
+      pendingDelayMs: [ { weight: 0.76, median: 110000, sigma: 0.9 }, { weight: 0.17, median: 1000000, sigma: 0.8 }, { weight: 0.07, median: 5400000, sigma: 0.6 } ] }
+  # Two weaker banks: higher technical declines, more pending, slower resolution, smaller status API.
+  - { id: bank-g, share: 0.09, techDeclineRate: 0.0140, pendingRate: 0.040, pendingSuccessProbability: 0.60, statusApiCapacityPerSecond: 25,
+      pendingDelayMs: [ { weight: 0.70, median: 150000, sigma: 1.0 }, { weight: 0.20, median: 1200000, sigma: 0.8 }, { weight: 0.10, median: 7200000, sigma: 0.6 } ] }
+  - { id: bank-h, share: 0.07, techDeclineRate: 0.0200, pendingRate: 0.045, pendingSuccessProbability: 0.55, statusApiCapacityPerSecond: 20,
+      pendingDelayMs: [ { weight: 0.68, median: 150000, sigma: 1.0 }, { weight: 0.20, median: 1200000, sigma: 0.8 }, { weight: 0.12, median: 7200000, sigma: 0.6 } ] }
+
+outcomes:
+  peakTechDeclineMultiplier: 1.25      # PSP-side technical declines rise with peak load
+  timeoutTrueSuccessProbability: 0.35  # share of timed-out attempts that actually debited
+
+webhooks:
+  deliveryProbability: 0.90
+  delayMs: { median: 1500, sigma: 0.7 }
+
+statusApiOverload:
+  durationMs: 300000          # 5 minutes per over-capacity call (window is extended, not stacked)
+  techDeclineMultiplier: 5.0
+  timeoutRateAdd: 0.02

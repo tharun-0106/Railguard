@@ -1,0 +1,244 @@
+# Railguard — Design
+
+**Feedback-budgeted routing for UPI:** a payment router that treats NPCI's status-check limits as its learning budget, and evaluates new routing policies from logs whose outcomes are partly still pending.
+
+## 1. Problem statement
+
+A payment router learns which PSP and bank path works by watching outcomes. On UPI, a meaningful share of outcomes arrive late: the payment sits in *pending* for seconds to hours. The only way to learn those outcomes early is a **status check**, and status checks are capped by regulation (NPCI circular OC-215) and by each bank's capacity.
+
+Today, routing and pending resolution are separate systems. The resolver spends the status-check budget on a fixed schedule to close transactions; the router waits for whatever outcomes arrive. During an incident the router keeps sending traffic into a failing path because the evidence is stuck in pending, while the resolver either polls too hard (the April 2025 UPI disruption was traced to a flood of status-check calls) or leaves users waiting.
+
+A second gap follows from the first: before a PSP switches routing policy, it wants to estimate from logs whether the new policy would do better. Standard off-policy evaluation assumes every logged outcome is known. UPI logs are full of outcomes that were still pending when the log was cut, which biases the estimate — and the bias is worst during incidents, exactly when it matters.
+
+**Research question.** Given a fixed, regulated status-check budget, how should a PSP decide where to route new payments and which pending payments to check, to maximise success rate and resolution speed — without violating NPCI limits or charging anyone twice? And how can it evaluate a new policy from logs with censored (pending) outcomes?
+
+## 2. Contributions
+
+| # | Contribution | New? |
+| --- | --- | --- |
+| C1 | **Value-of-information status-check allocator:** chooses which pending payments to check, trading user urgency against how much the result teaches the router, under hard NPCI and bank-capacity limits. | Formulation and application are new as far as we know; costly-feedback bandit theory exists (§3). |
+| C2 | **Pending-aware, feedback-cost-aware routing:** posteriors that use survival estimates for still-pending attempts, plus a penalty for PSPs that consume the check budget. | Combination new; delayed-feedback correction ideas exist in ad-tech. |
+| C3 | **Censoring-aware off-policy evaluation** for routing logs with pending outcomes, validated against simulator ground truth. | Application new; OPE for payments exists (Adyen) without this censoring. |
+| C4 | **Open, reproducible benchmark:** UPI-style simulator, train/holdout outage scenarios including an approximate March 2025 replay, baselines, equal-budget protocol. | New as an open artifact. |
+| C5 | **TLA+ model** of cascade + pending resolution, model-checked for no double charge and no NPCI-limit violation. | Method uncommon in this space. |
+
+Claim wording for README/resume: "novel formulation", "to our knowledge the first open benchmark of…". Never "first in the world".
+
+## 3. Related work (cite in README and report)
+
+- Bandit routing in payments: Chaudhary, Rai, Gupta, *Maximizing Success Rate of Payment Routing using Non-stationary Bandits* (Dream11), arXiv:2308.01028.
+- Juspay, control-theoretic dynamic payment routing combining feedback control and bandits (paper on Juspay's orchestrator).
+- Adyen: *Contextual Bandits in Payment Processing* (arXiv:2412.00569) — batch-logged delayed feedback; *Off-policy Evaluation for Payments at Adyen* (arXiv:2501.10470).
+- Costly / constrained feedback bandits: Tucker et al., *Bandits with Costly Reward Observations* (UAI 2023); Merlis & Mannor, *Query-Reward Tradeoffs in Multi-Armed Bandits* (arXiv:2110.05724); Li & Li, *Constrained Feedback Learning for Non-Stationary MAB* (arXiv:2509.15073).
+- Delayed conversions in ad-tech: Chapelle, *Modeling Delayed Feedback in Display Advertising* (KDD 2014).
+- Off-policy estimators: IPS, self-normalised IPS, doubly robust (Dudík et al.); inverse probability of censoring weighting (survival analysis).
+- NPCI OC-215 (21 May 2025, effective 1 Aug 2025) and reporting on March/April 2025 UPI disruptions.
+
+## 4. Hypotheses (what the experiments must answer)
+
+- **H1** At equal status-check budget, the VOI allocator detects PSP/bank degradations faster than a schedule-based resolver.
+- **H2** At equal budget, VOI allocator + pending-aware routing yields higher success rate during incident windows than schedule-based resolver + standard Thompson sampling.
+- **H3** Railguard has zero NPCI-limit violations and lower peak per-bank status calls than naive polling during the March 2025 replay, while resolving pending payments no slower than the schedule baseline.
+- **H4** Censoring-aware OPE has lower bias and RMSE than naive OPE (drop pending / treat pending as failure), with the largest gap during incidents.
+
+Negative or mixed results are reported as such.
+
+## 5. Invariants
+
+Checked by the simulator's auditor after every run and by live-mode tests. One violation fails the run.
+
+| # | Invariant |
+| --- | --- |
+| R1 | A business decline is never retried or cascaded. |
+| R2 | No cascade from an indeterminate attempt; a new attempt starts only after the previous one is definitively failed. |
+| R3 | At most one successful charge per payment intent across all PSPs. |
+| R4 | Status checks obey NPCI limits (§7): none before the minimum delay, at most N per payment per window, peak-hour rules for non-customer-initiated checks. |
+| R5 | Per-bank status-call rate never exceeds its token-bucket budget. |
+| R6 | Determinism: same seed + scenario + policy ⇒ identical results file (SHA-256). |
+| R7 | Every decision records policy, candidate scores, chosen PSP and propensity > 0. |
+| R8 | Policies and estimators never read simulator ground truth. |
+
+## 6. Simulator (sim-core)
+
+Single-threaded discrete-event simulator: priority queue of timestamped events, `VirtualClock`, seeded RNG per component. Hours of traffic run in seconds.
+
+**World**
+- **PSPs** (default 4): fee per transaction, latency distribution (log-normal), per-segment base success rate.
+- **Banks** (default 8): traffic share, technical-decline rate, pending rate, pending-resolution delay distribution (mixture: most resolve in minutes, a tail in hours), status API capacity (calls/s).
+- **Segments**: method (UPI collect / UPI intent / card / netbanking) × amount band × bank × hour.
+- **Arrivals**: non-homogeneous Poisson with daily shape and peak windows.
+
+**Outcomes** (sealed): `Success`, `BusinessDecline(code)`, `TechnicalDecline(code)`, `Pending` (true outcome revealed after a sampled delay), `Timeout` (PSP didn't answer; true outcome hidden).
+
+**Webhooks**: on resolution, a webhook is delivered with probability `p_webhook` (default 0.9) after a small delay; otherwise lost. Lost webhooks are why status checks exist.
+
+**Status API**: returns current true state (resolved or still pending). Calls above a bank's capacity raise that bank's technical-decline and timeout rates for a while — this models retry storms hurting everyone.
+
+**Calibration** (document sources in RESULTS.md): technical declines mostly under 1% per bank with one or two weaker banks; business declines around 5% or under; pending low single-digit %; incident success rates in the March 2025 replay around 50–60% for about an hour (approximation from public reporting).
+
+**Scenarios** (YAML): `psp_partial_outage`, `psp_latency_spike`, `bank_degradation` (routing can't fix it; resolver must not storm it), `flapping`, `slow_drift`, `peak_rush`, `pending_surge` (a PSP's attempts go pending instead of failing — the case where pending-aware methods should matter most), `upi_2025_03_replay`. `scenarios/train/` and `scenarios/holdout/` differ in magnitudes, durations, affected PSPs/banks and timing.
+
+## 7. NPCI limits and the status-check gate
+
+Defaults from public reporting of OC-215 — verify against the circular, keep configurable:
+- No status check earlier than **90 s** after the transaction.
+- At most **3** checks per transaction within **2 hours**.
+- Peak hours **10:00–13:00 and 17:00–21:30**: non-customer-initiated checks rate-limited (configurable per-bank cap).
+
+`StatusCheckGate` enforces these plus a token bucket per bank. Requests the gate refuses are deferred, never dropped silently. Customer-initiated checks (user taps "check status") are allowed within limits and count toward the cap.
+
+## 8. Algorithms (router-core)
+
+### 8.1 Baselines
+
+| Component | Baselines |
+| --- | --- |
+| Routing | `StaticPriority`, `WeightedRoundRobin`, `SlidingWindowSuccessRate` (ε-explore), `ThompsonSampling` (Beta per (PSP, segment), hierarchical fallback, exponential decay) |
+| Resolution | `NaivePoller` (every 10 s, ignores limits — reported only), `ScheduleResolver` (webhook-first; checks at 90 s, ~10 min, ~60 min with jitter, within limits) |
+
+### 8.2 Pending-aware posterior (C2)
+
+For each (PSP, segment) keep resolved successes/failures plus the set of still-pending attempts with their ages. Estimate a resolution survival curve per (PSP, bank) from history: S(a) = P(still pending at age a), and q(a) = P(eventual success | still pending at age a).
+
+Posterior used for routing: Beta(α + Σ q(aᵢ), β + Σ (1 − q(aᵢ))) over pending attempts i older than a minimum age, i.e. fractional imputation. A PSP whose attempts pile up in pending at ages where they usually resolve to failure is penalised before outcomes arrive.
+
+Ablations: no pending information (standard TS); simple penalty (failures += λ · pending older than τ).
+
+### 8.3 Feedback-cost-aware routing (C2)
+
+Thompson score for PSP p: θ̃ₚ − κ · ĉₚ, where ĉₚ is the estimated status-check cost per payment on p (pending rate × expected checks needed). κ = 0 is an ablation. Report the success-vs-budget trade-off curve over κ.
+
+### 8.4 Value-of-information check allocator (C1)
+
+Every tick (e.g. 1 s simulated), for each bank b with available tokens, choose which eligible pending payments to check. Eligible = allowed by the gate now.
+
+Score for pending payment i on PSP p, bank b:
+
+```
+score(i) = w_u · U(i) + w_v · P_resolved(i) · V(p, seg)
+```
+
+- **U(i), urgency**: customer actively waiting, age relative to user-facing SLA, checks remaining before the cap.
+- **P_resolved(i)**: probability a check now returns a resolved state = 1 − S(age_i) / S(age at last check).
+- **V(p, seg), information value**: expected reduction in posterior variance of θₚ,seg if the outcome is observed, weighted by **decision relevance** (probability p is the best or near-best PSP for that segment, from Thompson samples) and **suspicion** (outage detector statistic for p or b).
+
+Greedy: pick top-scoring payments up to each bank's available tokens. Results feed the posterior and the outage detector immediately.
+
+**Equal-budget protocol**: the allocator is given a total check budget equal to what `ScheduleResolver` spends on the same seed and scenario (± 1%). It may spend it differently (earlier on suspicious PSPs, never on payments that will resolve via webhook anyway), but not more.
+
+### 8.5 Outage detection
+
+One-sided CUSUM per (PSP, bank) and per PSP on the technical-failure indicator, reference rate from a slow EWMA. Inputs include outcomes learned from status checks. Health: `HEALTHY` → `DEGRADED` (h₁) → `DOWN` (h₂). Recovery needs probe successes over a cool-down (hysteresis). `DOWN` PSPs are excluded; `DEGRADED` capped at a probe share.
+
+### 8.6 Cascade
+
+Attempt states per intent: `CREATED → ATTEMPTING(psp, n) → SUCCEEDED | FAILED_DEFINITE | INDETERMINATE → SUCCEEDED | FAILED_DEFINITE`. Business decline ⇒ stop. Technical decline ⇒ next-best untried PSP, up to `maxAttempts` (default 2) and the user's time budget. Indeterminate ⇒ never cascade; hand to resolver. Idempotency key per attempt = f(intent id, attempt n). Decline codes mapped once in `DeclineCodes.java`, shared with the simulator.
+
+## 9. Off-policy evaluation (ope) (C3)
+
+**Logs**: per decision — context, candidate set, chosen PSP, propensity of the chosen PSP under the logging policy (Thompson propensities estimated by M Monte Carlo samples at decision time; enforce an ε floor so propensities are never 0), outcome and the time it became known (or "pending at cutoff" with age).
+
+**Estimators**: Direct Method (outcome model per PSP/segment), IPS, SNIPS, Doubly Robust.
+
+**Censoring handling**:
+- Naive A: drop pending-at-cutoff rows.
+- Naive B: treat pending as failure.
+- Proposed: inverse probability of censoring weighting (weight resolved rows by 1 / P(resolved by cutoff | features)) combined with DR, where the outcome model uses q(a) for pending rows.
+
+**Validation**: the simulator runs the target policy online on the same seeds to get its true value. Report bias, variance and RMSE per estimator, split by normal vs incident windows and by log cutoff delay (1 min, 10 min, 1 h).
+
+## 10. TLA+ model (spec) (C5)
+
+Model one or a few payment intents, two PSPs, pending, lost webhooks, status checks with the NPCI limits, cascade.
+
+- **Safety**: `NoDoubleCharge` (≤ 1 captured attempt per intent), `NoBusinessRetry`, `NoCascadeFromIndeterminate`, `ChecksWithinLimits`.
+- **Liveness** (with fairness): every intent eventually reaches a final state if at least one of webhook or status check eventually succeeds.
+- Run with TLC in CI. Include a deliberately broken variant (cascade on timeout) that TLC must reject, to show the model has teeth.
+
+## 11. Architecture
+
+```mermaid
+flowchart TB
+    subgraph exp["experiments"]
+        runner["Runner<br/>seeds × scenarios × policies<br/>equal-budget protocol"]
+        report["Report<br/>RESULTS.md, charts, CIs"]
+    end
+    subgraph sim["sim-core"]
+        engine["Discrete-event engine<br/>VirtualClock, seeded RNG"]
+        world["PSPs, banks, outcomes,<br/>webhooks, status API capacity"]
+        scen["Scenarios<br/>train / holdout"]
+        audit["Auditor R1–R8"]
+    end
+    subgraph core["router-core"]
+        pol["Routing policies<br/>baselines, TS, pending-aware,<br/>feedback-cost-aware"]
+        post["Pending-aware posterior<br/>survival S(a), q(a)"]
+        det["Outage detector<br/>CUSUM + EWMA"]
+        alloc["VOI check allocator"]
+        gate["StatusCheckGate<br/>NPCI limits, token buckets"]
+        cas["Cascade rules"]
+    end
+    subgraph ope["ope"]
+        logs["Decision logs<br/>with propensities"]
+        est["DM / IPS / SNIPS / DR<br/>+ censoring weights"]
+    end
+    subgraph svc["service (Spring Boot)"]
+        api["REST API"]
+        pg[("Postgres")]
+        met["Micrometer → Prometheus → Grafana"]
+    end
+    tla["spec: TLA+ model, TLC in CI"]
+
+    runner --> engine
+    scen --> engine
+    engine --> world
+    world -->|outcomes, webhooks, check results| post
+    post --> pol
+    post --> det
+    det --> pol
+    det --> alloc
+    post --> alloc
+    alloc --> gate
+    gate -->|status checks| world
+    pol -->|decisions| world
+    pol --> logs
+    logs --> est
+    engine --> audit
+    runner --> report
+    api --> core
+    api --> pg
+    api --> met
+```
+
+## 12. Live service API (v1)
+
+| Method and path | Does |
+| --- | --- |
+| `POST /v1/route` | Payment context in; `Decision` out (psp, attempt key, scores, propensity, reason). |
+| `POST /v1/outcomes` | Report attempt outcome (success, decline code, pending, timeout, latency). |
+| `POST /v1/webhooks/{psp}` | Webhook receiver, dedup on event id. |
+| `GET /v1/payments/{intentId}` | Attempts, decisions, status checks, state. |
+| `GET /v1/health/psps` | Health per PSP and (PSP, bank). |
+| `GET /v1/checks/queue` | Pending payments with allocator scores and gate status. |
+| `GET /actuator/prometheus` | Metrics. |
+
+Tables (Flyway): `payment_intents`, `attempts`, `decisions` (with propensity), `status_checks`, `webhook_events`. Policy state in memory, rebuilt from recent rows on startup. The allocator runs as a scheduled task on virtual threads; the gate is the only status-API client.
+
+## 13. Experiments and results to publish (docs/RESULTS.md)
+
+All on `scenarios/holdout`, ≥ 50 seeds, 95% bootstrap CIs, equal check budget where resolvers are compared.
+
+1. **Headline (H1, H2)**: detection delay and incident-window success rate — schedule resolver + TS vs VOI allocator + pending-aware TS. Chart: success rate over time during `upi_2025_03_replay` and `pending_surge`.
+2. **H3**: status calls per pending payment, peak calls/s per bank, time-to-resolution distribution, NPCI violations (Railguard 0; naive poller reported).
+3. **Ablations**: no pending-aware posterior; allocator urgency-only (w_v = 0); κ = 0; no detector.
+4. **Budget curve**: incident success rate vs status-check budget (50%, 75%, 100%, 125% of schedule baseline).
+5. **H4**: OPE bias/RMSE per estimator, normal vs incident windows, by cutoff delay.
+6. **Live**: Gatling p50/p99/p999 decision latency and throughput.
+7. **TLA+**: states explored, properties checked, broken variant rejected.
+
+## 14. Honest limitations (README + report)
+
+- Simulated data calibrated to public aggregates; real PSP and bank behaviour is messier and correlated.
+- NPCI rules modelled from public reporting of OC-215; real integrations have bank-specific rules.
+- Gains depend on scenario assumptions; holdout scenarios reduce but don't remove overfitting.
+- OPE validated only against the simulator's ground truth.
+- The TLA+ model covers a small number of intents and PSPs.

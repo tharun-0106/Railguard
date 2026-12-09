@@ -13,8 +13,8 @@ import java.util.List;
  */
 public interface SimRouter {
 
-    /** Chooses the PSP for an attempt (first attempt or cascade) and records why. */
-    Decision route(PaymentContext context);
+    /** Chooses the PSP for an attempt (first attempt or cascade) at simulated time {@code nowMillis}, and records why. */
+    Decision route(PaymentContext context, long nowMillis);
 
     /** Called for every observation, in simulated-time order. The default does nothing. */
     default void onObservation(Observation observation, RouterActions actions) {}

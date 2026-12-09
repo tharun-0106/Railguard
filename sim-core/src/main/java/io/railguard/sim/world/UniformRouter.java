@@ -30,7 +30,7 @@ public final class UniformRouter implements SimRouter {
     }
 
     @Override
-    public Decision route(PaymentContext context) {
+    public Decision route(PaymentContext context, long nowMillis) {
         String psp = pspIds.get(rng.nextInt(pspIds.size()));
         return new Decision("uniform", candidates, psp, 1.0 / pspIds.size(), "uniform random");
     }

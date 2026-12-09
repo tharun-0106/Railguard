@@ -1,0 +1,14 @@
+# Train: the case pending-aware methods are for. Failures hide in pending until webhooks or checks reveal them.
+# The world (PSPs, banks, rates, limits) comes from the baseline; only the incidents differ.
+base: ../baseline.yaml
+name: pending_surge
+description: "psp-c's UPI attempts go pending instead of failing for an hour; most pending ones fail, slowly."
+incidents:
+  - name: psp-c-pending-surge
+    psps: [psp-c]
+    banks: [bank-a, bank-b, bank-c, bank-d, bank-e, bank-f, bank-g, bank-h]
+    methods: [UPI_INTENT, UPI_COLLECT]
+    at: "2025-09-01T15:00:00+05:30"
+    durationMinutes: 60
+    shape: { type: STEP, rampUpMinutes: 0, rampDownMinutes: 0, periodMinutes: 0, dutyCycle: 1.0 }
+    effects: { PENDING_ADD: 0.25, PENDING_SUCCESS: 0.2, PENDING_DELAY_MULTIPLIER: 3.0 }

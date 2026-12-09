@@ -1,0 +1,14 @@
+# Train: a PSP that keeps failing and recovering. Detectors must not thrash.
+# The world (PSPs, banks, rates, limits) comes from the baseline; only the incidents differ.
+base: ../baseline.yaml
+name: flapping
+description: "psp-c flaps for three hours: 5 minutes broken, 5 minutes healthy."
+incidents:
+  - name: psp-c-flapping
+    psps: [psp-c]
+    banks: [bank-a, bank-b, bank-c, bank-d, bank-e, bank-f, bank-g, bank-h]
+    methods: [UPI_INTENT, UPI_COLLECT, CARD, NETBANKING]
+    at: "2025-09-01T09:00:00+05:30"
+    durationMinutes: 180
+    shape: { type: FLAP, rampUpMinutes: 0, rampDownMinutes: 0, periodMinutes: 10, dutyCycle: 0.5 }
+    effects: { PSP_TECH_DECLINE_ADD: 0.4 }

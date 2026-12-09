@@ -1,0 +1,14 @@
+# Train: one PSP slows down; slow answers and timeouts leave payments indeterminate.
+# The world (PSPs, banks, rates, limits) comes from the baseline; only the incidents differ.
+base: ../baseline.yaml
+name: psp_latency_spike
+description: "psp-d answers six times slower and times out more often for 40 minutes in the afternoon."
+incidents:
+  - name: psp-d-latency-spike
+    psps: [psp-d]
+    banks: [bank-a, bank-b, bank-c, bank-d, bank-e, bank-f, bank-g, bank-h]
+    methods: [UPI_INTENT, UPI_COLLECT, CARD, NETBANKING]
+    at: "2025-09-01T14:00:00+05:30"
+    durationMinutes: 40
+    shape: { type: STEP, rampUpMinutes: 0, rampDownMinutes: 0, periodMinutes: 0, dutyCycle: 1.0 }
+    effects: { LATENCY_MULTIPLIER: 6.0, TIMEOUT_ADD: 0.04 }

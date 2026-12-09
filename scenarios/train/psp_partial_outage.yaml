@@ -1,0 +1,14 @@
+# Train: one PSP's gateway partially down. Routing away from it is the fix.
+# The world (PSPs, banks, rates, limits) comes from the baseline; only the incidents differ.
+base: ../baseline.yaml
+name: psp_partial_outage
+description: "psp-b fails a third of attempts with technical declines for 45 minutes in the morning peak."
+incidents:
+  - name: psp-b-partial-outage
+    psps: [psp-b]
+    banks: [bank-a, bank-b, bank-c, bank-d, bank-e, bank-f, bank-g, bank-h]
+    methods: [UPI_INTENT, UPI_COLLECT, CARD, NETBANKING]
+    at: "2025-09-01T11:00:00+05:30"
+    durationMinutes: 45
+    shape: { type: STEP, rampUpMinutes: 0, rampDownMinutes: 0, periodMinutes: 0, dutyCycle: 1.0 }
+    effects: { PSP_TECH_DECLINE_ADD: 0.35 }

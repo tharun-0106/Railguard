@@ -1,0 +1,14 @@
+# Train: a slow degradation with no sharp change point.
+# The world (PSPs, banks, rates, limits) comes from the baseline; only the incidents differ.
+base: ../baseline.yaml
+name: slow_drift
+description: "psp-a degrades slowly over three hours to +12% technical declines, holds, then recovers."
+incidents:
+  - name: psp-a-slow-drift
+    psps: [psp-a]
+    banks: [bank-a, bank-b, bank-c, bank-d, bank-e, bank-f, bank-g, bank-h]
+    methods: [UPI_INTENT, UPI_COLLECT, CARD, NETBANKING]
+    at: "2025-09-01T08:00:00+05:30"
+    durationMinutes: 240
+    shape: { type: RAMP, rampUpMinutes: 180, rampDownMinutes: 15, periodMinutes: 0, dutyCycle: 1.0 }
+    effects: { PSP_TECH_DECLINE_ADD: 0.12 }

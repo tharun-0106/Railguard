@@ -1,0 +1,14 @@
+# Train: a payer bank degrades. Routing cannot fix it; the resolver must not storm its status API.
+# The world (PSPs, banks, rates, limits) comes from the baseline; only the incidents differ.
+base: ../baseline.yaml
+name: bank_degradation
+description: "bank-c declines and pends more on every PSP and its status API shrinks to 30% for an hour."
+incidents:
+  - name: bank-c-degradation
+    psps: [psp-a, psp-b, psp-c, psp-d]
+    banks: [bank-c]
+    methods: [UPI_INTENT, UPI_COLLECT, CARD, NETBANKING]
+    at: "2025-09-01T10:30:00+05:30"
+    durationMinutes: 60
+    shape: { type: STEP, rampUpMinutes: 0, rampDownMinutes: 0, periodMinutes: 0, dutyCycle: 1.0 }
+    effects: { BANK_TECH_DECLINE_ADD: 0.25, PENDING_ADD: 0.06, STATUS_API_CAPACITY_MULTIPLIER: 0.3 }

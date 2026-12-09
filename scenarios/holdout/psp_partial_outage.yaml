@@ -1,0 +1,14 @@
+# Holdout: one PSP's UPI path partially down. Different PSP, time, length and magnitude from train.
+# The world (PSPs, banks, rates, limits) comes from the baseline; only the incidents differ.
+base: ../baseline.yaml
+name: psp_partial_outage
+description: "psp-a fails 45% of UPI attempts for 70 minutes in the evening peak, with 5-minute ramps."
+incidents:
+  - name: psp-a-upi-partial-outage
+    psps: [psp-a]
+    banks: [bank-a, bank-b, bank-c, bank-d, bank-e, bank-f, bank-g, bank-h]
+    methods: [UPI_INTENT, UPI_COLLECT]
+    at: "2025-09-01T18:10:00+05:30"
+    durationMinutes: 70
+    shape: { type: RAMP, rampUpMinutes: 5, rampDownMinutes: 5, periodMinutes: 0, dutyCycle: 1.0 }
+    effects: { PSP_TECH_DECLINE_ADD: 0.45 }

@@ -1,6 +1,8 @@
 package io.railguard.sim.world;
 
 import io.railguard.core.outcome.Outcome;
+import io.railguard.core.routing.Decision;
+import io.railguard.core.status.StatusCheckResult;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -8,12 +10,16 @@ import java.util.HexFormat;
 import java.util.List;
 
 /**
- * SHA-256 over a canonical, line-per-event record of a run (responses and delivered webhooks, in
- * firing order, with ground truth). Two runs are identical iff their hashes match (invariant R6).
+ * SHA-256 over a canonical, line-per-event record of a run (routing decisions, responses, delivered
+ * webhooks and status checks, in firing order, with ground truth). Two runs are identical iff their
+ * hashes match (invariant R6). Doubles are written with {@link Double#toString}, which is exact and
+ * platform-independent.
  *
  * <pre>
- * R,time,attempt,intent,psp,bank,method,band,amountPaise,response,responseCode,true,trueCode,resolvedAt,webhookAt
+ * D,time,attempt,intent,attemptNumber,policy,chosen,propensity,psp:score;psp:score...
+ * R,time,attempt,intent,attemptNumber,psp,bank,method,band,amountPaise,response,responseCode,true,trueCode,resolvedAt,webhookAt
  * W,time,attempt,true,trueCode
+ * C,time,attempt,customerInitiated,result,resultCode
  * </pre>
  */
 public final class ResultHasher {
@@ -37,7 +43,7 @@ public final class ResultHasher {
     void recordResponse(Attempt a) {
         line.setLength(0);
         line.append("R,").append(a.respondAt).append(',').append(a.id).append(',').append(a.intentId)
-                .append(',').append(pspIds.get(a.psp)).append(',').append(bankIds.get(a.bank))
+                .append(',').append(a.attemptNumber).append(',').append(pspIds.get(a.psp)).append(',').append(bankIds.get(a.bank))
                 .append(',').append(a.method).append(',').append(a.band).append(',').append(a.amountPaise)
                 .append(',');
         appendOutcome(a.response);
@@ -51,6 +57,31 @@ public final class ResultHasher {
         line.setLength(0);
         line.append("W,").append(a.webhookAt).append(',').append(a.id).append(',');
         appendOutcome(a.trueOutcome);
+        line.append('\n');
+        update();
+    }
+
+    void recordDecision(long time, Attempt a, Decision d) {
+        line.setLength(0);
+        line.append("D,").append(time).append(',').append(a.id).append(',').append(a.intentId).append(',')
+                .append(a.attemptNumber).append(',').append(d.policy()).append(',').append(d.chosenPsp()).append(',')
+                .append(d.propensity()).append(',');
+        for (Decision.Candidate c : d.candidates()) {
+            line.append(c.psp()).append(':').append(c.score()).append(';');
+        }
+        line.append('\n');
+        update();
+    }
+
+    void recordCheck(long time, long attemptId, boolean customerInitiated, StatusCheckResult result) {
+        line.setLength(0);
+        line.append("C,").append(time).append(',').append(attemptId).append(',').append(customerInitiated)
+                .append(',');
+        switch (result) {
+            case StatusCheckResult.Resolved r -> appendOutcome(r.outcome());
+            case StatusCheckResult.StillPending p -> line.append("STILL_PENDING,-");
+            case StatusCheckResult.Unavailable u -> line.append("UNAVAILABLE,-");
+        }
         line.append('\n');
         update();
     }

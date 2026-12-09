@@ -1,6 +1,7 @@
 package io.railguard.sim.scenario;
 
 import io.railguard.core.payment.PaymentMethod;
+import io.railguard.core.status.StatusCheckLimits;
 import io.railguard.sim.dist.LogNormal;
 import java.time.LocalTime;
 import java.time.OffsetDateTime;
@@ -30,6 +31,10 @@ import java.util.Objects;
  * @param outcomes          outcome-model knobs that are not per PSP or bank
  * @param webhooks          webhook delivery for indeterminate attempts
  * @param statusApiOverload what happens to a bank whose status API is called over capacity
+ * @param statusCheckLimits NPCI status-check limits and per-bank check budgets (DESIGN §7), used by the
+ *                          router's gate and by the auditor
+ * @param incidents         time-bounded changes to the world (outages, spikes, surges); empty for an
+ *                          ordinary day
  */
 public record Scenario(
         String name,
@@ -45,7 +50,9 @@ public record Scenario(
         List<BankSpec> banks,
         OutcomeSpec outcomes,
         WebhookSpec webhooks,
-        OverloadSpec statusApiOverload) {
+        OverloadSpec statusApiOverload,
+        StatusCheckLimits statusCheckLimits,
+        List<Incident> incidents) {
 
     private static final double SHARE_TOLERANCE = 1e-6;
 
@@ -72,6 +79,8 @@ public record Scenario(
         Objects.requireNonNull(outcomes, "outcomes");
         Objects.requireNonNull(webhooks, "webhooks");
         Objects.requireNonNull(statusApiOverload, "statusApiOverload");
+        Objects.requireNonNull(statusCheckLimits, "statusCheckLimits");
+        incidents = List.copyOf(Objects.requireNonNull(incidents, "incidents"));
 
         var seenMethods = EnumSet.noneOf(PaymentMethod.class);
         for (MethodSpec m : methods) {
@@ -99,12 +108,13 @@ public record Scenario(
                 }
             }
         }
+        validateIncidents(parsedStart.toInstant().toEpochMilli(), durationHours, psps, banks, methods, incidents);
     }
 
     /** Copy with a different expected intent count (e.g. a smaller run in tests). */
     public Scenario withIntents(long newIntents) {
         return new Scenario(name, description, start, durationHours, newIntents, peakWindows, arrivals, methods,
-                amountBands, psps, banks, outcomes, webhooks, statusApiOverload);
+                amountBands, psps, banks, outcomes, webhooks, statusApiOverload, statusCheckLimits, incidents);
     }
 
     public OffsetDateTime startTime() {
@@ -322,6 +332,49 @@ public record Scenario(
     }
 
     // --- validation helpers ---
+
+    private static void validateIncidents(long startMillis, int durationHours, List<PspSpec> psps,
+            List<BankSpec> banks, List<MethodSpec> methods, List<Incident> incidents) {
+        List<String> pspIds = psps.stream().map(PspSpec::id).toList();
+        List<String> bankIds = banks.stream().map(BankSpec::id).toList();
+        List<PaymentMethod> methodIds = methods.stream().map(MethodSpec::method).toList();
+        long endMillis = startMillis + durationHours * 3_600_000L;
+        requireUniqueIds("incidents", incidents.stream().map(Incident::name).toList());
+        for (Incident incident : incidents) {
+            String where = "incident " + incident.name() + ": ";
+            for (String psp : incident.psps()) {
+                if (!pspIds.contains(psp)) {
+                    throw new IllegalArgumentException(where + "unknown psp " + psp);
+                }
+            }
+            for (String bank : incident.banks()) {
+                if (!bankIds.contains(bank)) {
+                    throw new IllegalArgumentException(where + "unknown bank " + bank);
+                }
+            }
+            for (PaymentMethod method : incident.methods()) {
+                if (!methodIds.contains(method)) {
+                    throw new IllegalArgumentException(where + "method not in scenario " + method);
+                }
+            }
+            if (incident.startMillis() < startMillis || incident.endMillis() > endMillis) {
+                throw new IllegalArgumentException(where + "must lie inside the run window");
+            }
+            boolean allPsps = Incident.coversAll(incident.psps(), pspIds);
+            boolean allBanks = Incident.coversAll(incident.banks(), bankIds);
+            boolean allMethods = Incident.coversAll(incident.methods(), methodIds);
+            if (incident.effects().containsKey(Incident.EffectKind.ARRIVAL_MULTIPLIER)
+                    && !(allPsps && allBanks && allMethods)) {
+                throw new IllegalArgumentException(
+                        where + "ARRIVAL_MULTIPLIER is global; list every psp, bank and method");
+            }
+            if (incident.effects().containsKey(Incident.EffectKind.STATUS_API_CAPACITY_MULTIPLIER)
+                    && !(allPsps && allMethods)) {
+                throw new IllegalArgumentException(
+                        where + "STATUS_API_CAPACITY_MULTIPLIER depends on banks only; list every psp and method");
+            }
+        }
+    }
 
     private static OffsetDateTime parseStart(String start) {
         try {

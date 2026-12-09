@@ -1,0 +1,22 @@
+# Train: a traffic rush (sale or salary day). More volume, a little more failure on one PSP.
+# The world (PSPs, banks, rates, limits) comes from the baseline; only the incidents differ.
+base: ../baseline.yaml
+name: peak_rush
+description: "Traffic doubles for 90 minutes in the morning peak; psp-b strains under the load."
+incidents:
+  - name: rush
+    psps: [psp-a, psp-b, psp-c, psp-d]
+    banks: [bank-a, bank-b, bank-c, bank-d, bank-e, bank-f, bank-g, bank-h]
+    methods: [UPI_INTENT, UPI_COLLECT, CARD, NETBANKING]
+    at: "2025-09-01T11:00:00+05:30"
+    durationMinutes: 90
+    shape: { type: STEP, rampUpMinutes: 0, rampDownMinutes: 0, periodMinutes: 0, dutyCycle: 1.0 }
+    effects: { ARRIVAL_MULTIPLIER: 2.0 }
+  - name: psp-b-load
+    psps: [psp-b]
+    banks: [bank-a, bank-b, bank-c, bank-d, bank-e, bank-f, bank-g, bank-h]
+    methods: [UPI_INTENT, UPI_COLLECT, CARD, NETBANKING]
+    at: "2025-09-01T11:00:00+05:30"
+    durationMinutes: 90
+    shape: { type: STEP, rampUpMinutes: 0, rampDownMinutes: 0, periodMinutes: 0, dutyCycle: 1.0 }
+    effects: { PSP_TECH_DECLINE_ADD: 0.02 }

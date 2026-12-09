@@ -1,0 +1,22 @@
+# Holdout: a traffic rush. Bigger, longer, later and on a different PSP than train.
+# The world (PSPs, banks, rates, limits) comes from the baseline; only the incidents differ.
+base: ../baseline.yaml
+name: peak_rush
+description: "Traffic rises 2.5x for two hours in the evening peak; psp-c strains under the load."
+incidents:
+  - name: rush
+    psps: [psp-a, psp-b, psp-c, psp-d]
+    banks: [bank-a, bank-b, bank-c, bank-d, bank-e, bank-f, bank-g, bank-h]
+    methods: [UPI_INTENT, UPI_COLLECT, CARD, NETBANKING]
+    at: "2025-09-01T19:00:00+05:30"
+    durationMinutes: 120
+    shape: { type: STEP, rampUpMinutes: 0, rampDownMinutes: 0, periodMinutes: 0, dutyCycle: 1.0 }
+    effects: { ARRIVAL_MULTIPLIER: 2.5 }
+  - name: psp-c-load
+    psps: [psp-c]
+    banks: [bank-a, bank-b, bank-c, bank-d, bank-e, bank-f, bank-g, bank-h]
+    methods: [UPI_INTENT, UPI_COLLECT, CARD, NETBANKING]
+    at: "2025-09-01T19:00:00+05:30"
+    durationMinutes: 120
+    shape: { type: STEP, rampUpMinutes: 0, rampDownMinutes: 0, periodMinutes: 0, dutyCycle: 1.0 }
+    effects: { PSP_TECH_DECLINE_ADD: 0.03 }

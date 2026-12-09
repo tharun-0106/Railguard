@@ -1,0 +1,14 @@
+# Holdout: a payer bank degrades. Different bank, time, length and magnitude from train.
+# The world (PSPs, banks, rates, limits) comes from the baseline; only the incidents differ.
+base: ../baseline.yaml
+name: bank_degradation
+description: "bank-b declines and pends more on every PSP and its status API shrinks to 20% for 90 minutes."
+incidents:
+  - name: bank-b-degradation
+    psps: [psp-a, psp-b, psp-c, psp-d]
+    banks: [bank-b]
+    methods: [UPI_INTENT, UPI_COLLECT, CARD, NETBANKING]
+    at: "2025-09-01T17:40:00+05:30"
+    durationMinutes: 90
+    shape: { type: STEP, rampUpMinutes: 0, rampDownMinutes: 0, periodMinutes: 0, dutyCycle: 1.0 }
+    effects: { BANK_TECH_DECLINE_ADD: 0.3, PENDING_ADD: 0.08, STATUS_API_CAPACITY_MULTIPLIER: 0.2 }

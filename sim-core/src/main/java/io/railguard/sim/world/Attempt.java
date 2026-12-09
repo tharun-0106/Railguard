@@ -15,6 +15,7 @@ public final class Attempt {
 
     final long id;
     final long intentId;
+    final int attemptNumber;
     final int psp;
     final int bank;
     final PaymentMethod method;
@@ -27,10 +28,11 @@ public final class Attempt {
     long resolvedAt;
     long webhookAt = NO_WEBHOOK;
 
-    Attempt(long id, long intentId, int psp, int bank, PaymentMethod method, int band, long amountPaise,
-            long createdAt) {
+    Attempt(long id, long intentId, int attemptNumber, int psp, int bank, PaymentMethod method, int band,
+            long amountPaise, long createdAt) {
         this.id = id;
         this.intentId = intentId;
+        this.attemptNumber = attemptNumber;
         this.psp = psp;
         this.bank = bank;
         this.method = method;
@@ -45,6 +47,11 @@ public final class Attempt {
 
     public long intentId() {
         return intentId;
+    }
+
+    /** 1 for the intent's first attempt, 2 for the next, and so on. */
+    public int attemptNumber() {
+        return attemptNumber;
     }
 
     public int psp() {

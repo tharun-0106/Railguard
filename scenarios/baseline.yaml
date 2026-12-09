@@ -93,3 +93,18 @@ statusApiOverload:
   durationMs: 300000          # 5 minutes per over-capacity call (window is extended, not stacked)
   techDeclineMultiplier: 5.0
   timeoutRateAdd: 0.02
+
+# Status-check limits (DESIGN §7). NPCI OC-215 as publicly reported: no check before 90 s, at most
+# 3 checks per transaction in 2 hours, non-customer checks rate-limited in peak hours (the peak
+# windows above). Per-bank budgets are fractions of the bank's status-API capacity: a token bucket
+# at 50% of capacity holding 2 seconds of refill, and a peak-hour cap on non-customer checks at 25%.
+statusCheckLimits:
+  minDelayMs: 90000
+  maxChecksPerAttempt: 3
+  windowMs: 7200000
+  tokenRateFraction: 0.5
+  burstSeconds: 2
+  peakNonCustomerFraction: 0.25
+
+# No incidents: an ordinary day.
+incidents: []

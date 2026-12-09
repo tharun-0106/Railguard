@@ -1,0 +1,14 @@
+# Holdout: a slow degradation. Different PSP, time, length and magnitude from train.
+# The world (PSPs, banks, rates, limits) comes from the baseline; only the incidents differ.
+base: ../baseline.yaml
+name: slow_drift
+description: "psp-d degrades slowly over four hours to +18% technical declines and +3% pending, then recovers."
+incidents:
+  - name: psp-d-slow-drift
+    psps: [psp-d]
+    banks: [bank-a, bank-b, bank-c, bank-d, bank-e, bank-f, bank-g, bank-h]
+    methods: [UPI_INTENT, UPI_COLLECT, CARD, NETBANKING]
+    at: "2025-09-01T13:00:00+05:30"
+    durationMinutes: 300
+    shape: { type: RAMP, rampUpMinutes: 240, rampDownMinutes: 20, periodMinutes: 0, dutyCycle: 1.0 }
+    effects: { PSP_TECH_DECLINE_ADD: 0.18, PENDING_ADD: 0.03 }

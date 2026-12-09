@@ -1,0 +1,14 @@
+# Holdout: a flapping PSP. Faster flaps, harder failures, different PSP and time from train.
+# The world (PSPs, banks, rates, limits) comes from the baseline; only the incidents differ.
+base: ../baseline.yaml
+name: flapping
+description: "psp-b flaps for two hours: about 2 minutes broken in every 6."
+incidents:
+  - name: psp-b-flapping
+    psps: [psp-b]
+    banks: [bank-a, bank-b, bank-c, bank-d, bank-e, bank-f, bank-g, bank-h]
+    methods: [UPI_INTENT, UPI_COLLECT, CARD, NETBANKING]
+    at: "2025-09-01T18:00:00+05:30"
+    durationMinutes: 120
+    shape: { type: FLAP, rampUpMinutes: 0, rampDownMinutes: 0, periodMinutes: 6, dutyCycle: 0.33 }
+    effects: { PSP_TECH_DECLINE_ADD: 0.6 }

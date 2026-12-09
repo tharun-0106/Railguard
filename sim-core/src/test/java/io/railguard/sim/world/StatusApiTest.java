@@ -24,7 +24,7 @@ class StatusApiTest {
 
     private Attempt pending(int bank, long resolvedAt, Outcome trueOutcome) {
         long id = nextId++;
-        var a = new Attempt(id, id, 0, bank, PaymentMethod.UPI_INTENT, 0, 10_000, T0);
+        var a = new Attempt(id, id, 1, 0, bank, PaymentMethod.UPI_INTENT, 0, 10_000, T0);
         a.respondAt = T0;
         a.response = Outcome.PENDING;
         a.trueOutcome = trueOutcome;

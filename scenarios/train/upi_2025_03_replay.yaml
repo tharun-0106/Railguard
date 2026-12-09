@@ -1,0 +1,15 @@
+# Train counterpart of the March 2025 replay: same kind of network-wide UPI incident, different time,
+# length and magnitude, so tuning never sees the holdout replay.
+# The world (PSPs, banks, rates, limits) comes from the baseline; only the incidents differ.
+base: ../baseline.yaml
+name: upi_2025_03_replay
+description: "Synthetic network-wide UPI incident at midday: every PSP and bank degrades for 45 minutes."
+incidents:
+  - name: upi-network-incident
+    psps: [psp-a, psp-b, psp-c, psp-d]
+    banks: [bank-a, bank-b, bank-c, bank-d, bank-e, bank-f, bank-g, bank-h]
+    methods: [UPI_INTENT, UPI_COLLECT]
+    at: "2025-09-01T12:15:00+05:30"
+    durationMinutes: 45
+    shape: { type: RAMP, rampUpMinutes: 5, rampDownMinutes: 5, periodMinutes: 0, dutyCycle: 1.0 }
+    effects: { PSP_TECH_DECLINE_ADD: 0.15, BANK_TECH_DECLINE_ADD: 0.05, TIMEOUT_ADD: 0.03, PENDING_ADD: 0.06, PENDING_SUCCESS: 0.5 }

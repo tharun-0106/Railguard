@@ -1,0 +1,14 @@
+# Holdout: a pending surge. Different PSP, time, length and magnitude from train.
+# The world (PSPs, banks, rates, limits) comes from the baseline; only the incidents differ.
+base: ../baseline.yaml
+name: pending_surge
+description: "psp-b's UPI attempts go pending instead of failing for 75 minutes; most pending ones fail, very slowly."
+incidents:
+  - name: psp-b-pending-surge
+    psps: [psp-b]
+    banks: [bank-a, bank-b, bank-c, bank-d, bank-e, bank-f, bank-g, bank-h]
+    methods: [UPI_INTENT, UPI_COLLECT]
+    at: "2025-09-01T18:30:00+05:30"
+    durationMinutes: 75
+    shape: { type: STEP, rampUpMinutes: 0, rampDownMinutes: 0, periodMinutes: 0, dutyCycle: 1.0 }
+    effects: { PENDING_ADD: 0.35, PENDING_SUCCESS: 0.15, PENDING_DELAY_MULTIPLIER: 4.0 }

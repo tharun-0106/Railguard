@@ -1,0 +1,14 @@
+# Holdout: one PSP slows down. Different PSP, time, length and magnitude from train.
+# The world (PSPs, banks, rates, limits) comes from the baseline; only the incidents differ.
+base: ../baseline.yaml
+name: psp_latency_spike
+description: "psp-a answers ten times slower and times out more often for an hour in the evening."
+incidents:
+  - name: psp-a-latency-spike
+    psps: [psp-a]
+    banks: [bank-a, bank-b, bank-c, bank-d, bank-e, bank-f, bank-g, bank-h]
+    methods: [UPI_INTENT, UPI_COLLECT, CARD, NETBANKING]
+    at: "2025-09-01T19:30:00+05:30"
+    durationMinutes: 60
+    shape: { type: STEP, rampUpMinutes: 0, rampDownMinutes: 0, periodMinutes: 0, dutyCycle: 1.0 }
+    effects: { LATENCY_MULTIPLIER: 10.0, TIMEOUT_ADD: 0.08 }

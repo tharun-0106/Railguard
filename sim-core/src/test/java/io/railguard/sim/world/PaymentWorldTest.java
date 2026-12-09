@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.within;
 
 import io.railguard.core.outcome.Outcome;
+import io.railguard.core.routing.Decision;
 import io.railguard.core.status.StatusCheckResult;
 import io.railguard.sim.scenario.Scenario;
 import io.railguard.sim.scenario.TestScenarios;
@@ -22,7 +23,7 @@ class PaymentWorldTest {
 
     /** World whose listener can reach the world itself (e.g. to call its status API). */
     private static PaymentWorld world(Scenario scenario, long seed, Consumer<Observation> onObservation) {
-        return new PaymentWorld(scenario, seed, UniformPspSelector.factory(), onObservation::accept);
+        return new PaymentWorld(scenario, seed, UniformRouter.factory(), onObservation::accept);
     }
 
     @Test
@@ -148,20 +149,22 @@ class PaymentWorldTest {
     }
 
     @Test
-    void selectorMustChooseAKnownPsp() {
-        var world = new PaymentWorld(scenario, SEED, (ids, rngs) -> context -> "psp-x", ObservationListener.NONE);
+    void routerMustChooseAKnownPsp() {
+        var world = new PaymentWorld(scenario, SEED, (ids, rngs) -> context ->
+                new Decision("bad", List.of(new Decision.Candidate("psp-x", 1)), "psp-x", 1, ""),
+                ObservationListener.NONE);
 
         assertThatThrownBy(world::run).isInstanceOf(IllegalStateException.class).hasMessageContaining("psp-x");
     }
 
     @Test
-    void selectorSeesTheIntentsContext() {
+    void routerSeesTheIntentsContext() {
         List<String> banks = new ArrayList<>();
         var world = new PaymentWorld(scenario.withIntents(2_000), SEED, (ids, rngs) -> context -> {
             banks.add(context.bank());
             assertThat(context.amountPaise()).isPositive();
             assertThat(context.amountBand()).isBetween(0, scenario.amountBands().size() - 1);
-            return ids.getFirst();
+            return new Decision("first", List.of(new Decision.Candidate(ids.getFirst(), 1)), ids.getFirst(), 1, "");
         }, ObservationListener.NONE);
         world.run();
 

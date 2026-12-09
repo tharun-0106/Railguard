@@ -8,8 +8,10 @@ import java.util.random.RandomGenerator;
 /**
  * Non-homogeneous Poisson arrivals with a piecewise-constant rate: the scenario's hourly shape,
  * multiplied inside peak windows, scaled so the expected count over the window is
- * {@code scenario.intents()}. Arrivals are drawn exactly (exponential unit mass walked across rate
- * pieces) and lazily, one at a time.
+ * {@code scenario.intents()}. Incidents with an arrival multiplier then scale the rate of each minute
+ * they cover (severity taken at the minute's start), so {@code intents} stays the expected count of
+ * an ordinary day and a rush adds traffic on top. Arrivals are drawn exactly (exponential unit mass
+ * walked across rate pieces) and lazily, one at a time.
  */
 public final class ArrivalProcess {
 
@@ -25,20 +27,20 @@ public final class ArrivalProcess {
         this.startMillis = scenario.startMillis();
         this.rng = rng;
         int minutes = scenario.durationHours() * 60;
-        List<double[]> pieces = new ArrayList<>(); // {startMinute, endMinute, weight}
+        IncidentSchedule incidents = IncidentSchedule.of(scenario);
+        List<double[]> pieces = new ArrayList<>(); // {startMinute, endMinute, weight, incident multiplier}
+        double mass = 0; // weight × minutes, without incident multipliers
         for (int m = 0; m < minutes; m++) {
             long at = startMillis + m * 60_000L;
             double w = scenario.arrivals().hourlyShape().get(calendar.hourOfDay(at))
                     * (calendar.isPeak(at) ? scenario.arrivals().peakMultiplier() : 1.0);
-            if (!pieces.isEmpty() && pieces.getLast()[2] == w) {
+            double x = incidents.arrivalMultiplier(at);
+            mass += w;
+            if (!pieces.isEmpty() && pieces.getLast()[2] == w && pieces.getLast()[3] == x) {
                 pieces.getLast()[1] = m + 1;
             } else {
-                pieces.add(new double[] {m, m + 1, w});
+                pieces.add(new double[] {m, m + 1, w, x});
             }
-        }
-        double mass = 0; // weight × minutes
-        for (double[] p : pieces) {
-            mass += p[2] * (p[1] - p[0]);
         }
         if (!(mass > 0)) {
             throw new IllegalArgumentException("arrival rate is zero over the whole run window");
@@ -51,7 +53,7 @@ public final class ArrivalProcess {
             double[] p = pieces.get(i);
             pieceStart[i] = p[0] * 60_000.0;
             pieceEnd[i] = p[1] * 60_000.0;
-            pieceRate[i] = scenario.intents() * p[2] / (mass * 60_000.0);
+            pieceRate[i] = scenario.intents() * p[2] / (mass * 60_000.0) * p[3];
         }
     }
 

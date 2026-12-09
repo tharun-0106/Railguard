@@ -1,0 +1,194 @@
+package io.railguard.core.routing;
+
+import io.railguard.core.payment.PaymentContext;
+import io.railguard.core.payment.PaymentMethod;
+import io.railguard.core.stats.ArgmaxPropensity;
+import io.railguard.core.stats.BetaSampler;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.SplittableRandom;
+
+/**
+ * Baseline Thompson sampling (DESIGN §8.1): a Beta posterior per (PSP, segment), with hierarchical
+ * fallback and exponential decay. It learns only from resolved outcomes: pending and timed-out
+ * attempts count once a webhook or status check resolves them (the pending-aware variant is separate).
+ *
+ * <p><b>Hierarchy.</b> Three levels per PSP: PSP → (PSP, method) → (PSP, method, bank). The PSP level
+ * has a Beta(1, 1) prior; each lower level uses its parent's posterior mean {@code μ} as a prior worth
+ * {@code priorStrength} pseudo-observations: Beta(m·μ + s, m·(1 − μ) + f). A segment with little data
+ * falls back to its parent. Counts decay with {@code halfLifeMillis}.
+ *
+ * <p><b>Exploration floor and propensity.</b> With probability γ the PSP is drawn uniformly; otherwise
+ * it is the argmax of one posterior draw per PSP. The logged propensity is
+ * {@code (1 − γ)·P̂(chosen is argmax) + γ / K}, never below {@code γ / K}, where P̂ is the Monte Carlo
+ * estimate of {@link ArgmaxPropensity} from {@code propensitySamples} draws per PSP taken from a
+ * separate stream, so the estimate's accuracy never changes which PSP is chosen. Candidate scores are
+ * the posterior draws that decided.
+ */
+public final class ThompsonSampling implements RoutingPolicy {
+
+    public static final String NAME = "ts";
+
+    /**
+     * @param halfLifeMillis    decay half-life of observed counts
+     * @param priorStrength     pseudo-observations a parent's mean is worth as a child's prior
+     * @param explore           γ, probability of a uniform choice; the propensity floor is γ / K
+     * @param propensitySamples Monte Carlo draws per PSP for the propensity estimate
+     */
+    public record Config(double halfLifeMillis, double priorStrength, double explore, int propensitySamples) {
+        public Config {
+            if (!(halfLifeMillis > 0) || Double.isInfinite(halfLifeMillis)) {
+                throw new IllegalArgumentException("halfLifeMillis must be positive: " + halfLifeMillis);
+            }
+            if (!(priorStrength > 0) || Double.isInfinite(priorStrength)) {
+                throw new IllegalArgumentException("priorStrength must be positive: " + priorStrength);
+            }
+            if (!(explore > 0 && explore < 1)) {
+                throw new IllegalArgumentException("explore must be in (0, 1): " + explore);
+            }
+            if (propensitySamples <= 0) {
+                throw new IllegalArgumentException("propensitySamples must be positive: " + propensitySamples);
+            }
+        }
+
+        /** Fixed before any experiment, not tuned: 15-min half-life, prior worth 10, γ = 0.02, 32 draws per PSP. */
+        public static Config defaults() {
+            return new Config(15 * 60_000.0, 10, 0.02, 32);
+        }
+    }
+
+    private static final int METHODS = PaymentMethod.values().length;
+
+    private final List<String> psps;
+    private final List<String> banks;
+    private final Map<String, Integer> pspIndex = new HashMap<>(); // lookup only
+    private final Map<String, Integer> bankIndex = new HashMap<>(); // lookup only
+    private final Config config;
+    private final ObservedStats pspStats;
+    private final ObservedStats methodStats;
+    private final ObservedStats bankStats;
+    private final BetaSampler decisionDraws;
+    private final SplittableRandom exploreRng;
+    private final BetaSampler propensityDraws;
+    // per-decision buffers, reused (a policy is single-threaded)
+    private final double[] alpha;
+    private final double[] beta;
+    private final double[][] draws;
+
+    /**
+     * @param psps          PSP ids
+     * @param banks         payer bank ids (segments); unknown banks fall back to the (PSP, method) level
+     * @param decisionRng   stream for the posterior draws that decide
+     * @param exploreRng    stream for the γ-exploration coin and uniform choice
+     * @param propensityRng stream for the Monte Carlo propensity estimate
+     */
+    public ThompsonSampling(List<String> psps, List<String> banks, Config config, SplittableRandom decisionRng,
+            SplittableRandom exploreRng, SplittableRandom propensityRng) {
+        this.psps = List.copyOf(Objects.requireNonNull(psps, "psps"));
+        this.banks = List.copyOf(Objects.requireNonNull(banks, "banks"));
+        if (this.psps.isEmpty() || new HashSet<>(this.psps).size() != this.psps.size()) {
+            throw new IllegalArgumentException("psps must be non-empty without duplicates: " + psps);
+        }
+        if (new HashSet<>(this.banks).size() != this.banks.size()) {
+            throw new IllegalArgumentException("banks must not repeat: " + banks);
+        }
+        for (int i = 0; i < this.psps.size(); i++) {
+            pspIndex.put(this.psps.get(i), i);
+        }
+        for (int i = 0; i < this.banks.size(); i++) {
+            bankIndex.put(this.banks.get(i), i);
+        }
+        this.config = Objects.requireNonNull(config, "config");
+        int k = this.psps.size();
+        pspStats = new ObservedStats(k, config.halfLifeMillis());
+        methodStats = new ObservedStats(k * METHODS, config.halfLifeMillis());
+        bankStats = new ObservedStats(Math.max(1, k * METHODS * this.banks.size()), config.halfLifeMillis());
+        decisionDraws = new BetaSampler(decisionRng);
+        this.exploreRng = Objects.requireNonNull(exploreRng, "exploreRng");
+        propensityDraws = new BetaSampler(propensityRng);
+        alpha = new double[k];
+        beta = new double[k];
+        draws = new double[k][config.propensitySamples()];
+    }
+
+    @Override
+    public String name() {
+        return NAME;
+    }
+
+    @Override
+    public Decision route(PaymentContext context, long nowMillis) {
+        int k = psps.size();
+        int m = context.method().ordinal();
+        Integer b = bankIndex.get(context.bank());
+        for (int p = 0; p < k; p++) {
+            posterior(p, m, b, nowMillis, alpha, beta);
+        }
+
+        double[] theta = new double[k];
+        int best = 0;
+        for (int p = 0; p < k; p++) {
+            theta[p] = decisionDraws.sample(alpha[p], beta[p]);
+            if (theta[p] > theta[best]) {
+                best = p;
+            }
+        }
+        boolean explore = exploreRng.nextDouble() < config.explore();
+        int chosen = explore ? exploreRng.nextInt(k) : best;
+
+        for (int p = 0; p < k; p++) {
+            for (int i = 0; i < draws[p].length; i++) {
+                draws[p][i] = propensityDraws.sample(alpha[p], beta[p]);
+            }
+        }
+        double argmax = ArgmaxPropensity.estimate(draws)[chosen];
+        double propensity = (1 - config.explore()) * argmax + config.explore() / k;
+
+        List<Decision.Candidate> candidates = new ArrayList<>(k);
+        for (int p = 0; p < k; p++) {
+            candidates.add(new Decision.Candidate(psps.get(p), theta[p]));
+        }
+        return new Decision(NAME, candidates, psps.get(chosen), propensity,
+                explore ? "explore" : "highest posterior draw");
+    }
+
+    /** Posterior Beta(alpha, beta) of PSP p for method m and bank b (null: unknown bank), at {@code now}. */
+    void posterior(int p, int m, Integer b, long now, double[] alpha, double[] beta) {
+        double a = 1 + pspStats.successes(p, now);
+        double f = 1 + pspStats.failures(p, now);
+        int methodKey = p * METHODS + m;
+        double mean = a / (a + f);
+        a = config.priorStrength() * mean + methodStats.successes(methodKey, now);
+        f = config.priorStrength() * (1 - mean) + methodStats.failures(methodKey, now);
+        if (b != null) {
+            int bankKey = methodKey * banks.size() + b;
+            mean = a / (a + f);
+            a = config.priorStrength() * mean + bankStats.successes(bankKey, now);
+            f = config.priorStrength() * (1 - mean) + bankStats.failures(bankKey, now);
+        }
+        alpha[p] = a;
+        beta[p] = f;
+    }
+
+    @Override
+    public void observe(ObservedOutcome outcome) {
+        int reward = outcome.reward();
+        Integer p = pspIndex.get(outcome.psp());
+        if (reward < 0 || p == null) {
+            return;
+        }
+        boolean success = reward == 1;
+        long t = outcome.timeMillis();
+        int methodKey = p * METHODS + outcome.method().ordinal();
+        pspStats.record(p, t, success);
+        methodStats.record(methodKey, t, success);
+        Integer b = bankIndex.get(outcome.bank());
+        if (b != null) {
+            bankStats.record(methodKey * banks.size() + b, t, success);
+        }
+    }
+}

@@ -1,0 +1,155 @@
+package io.railguard.experiments;
+
+import io.railguard.core.resolution.NaivePoller;
+import io.railguard.core.resolution.ScheduleResolver;
+import io.railguard.core.routing.RoutingPolicy;
+import io.railguard.core.routing.SlidingWindowSuccessRate;
+import io.railguard.core.routing.StaticPriority;
+import io.railguard.core.routing.ThompsonSampling;
+import io.railguard.core.routing.WeightedRoundRobin;
+import io.railguard.core.status.PeakHours;
+import io.railguard.core.status.StatusCheckGate;
+import io.railguard.core.status.StatusCheckLimits;
+import io.railguard.experiments.sim.CoreSimRouter;
+import io.railguard.sim.engine.Rngs;
+import io.railguard.sim.scenario.Scenario;
+import io.railguard.sim.world.SimRouter;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Objects;
+import java.util.function.Consumer;
+import java.util.stream.IntStream;
+
+/**
+ * The experiment's policies: a routing policy plus a resolver, named {@code <routing>+<resolver>}.
+ * {@code all} is every baseline with the schedule resolver, plus Thompson sampling with the naive
+ * poller as the reference that ignores NPCI limits.
+ */
+public final class Policies {
+
+    public static final List<String> ROUTING = List.of(StaticPriority.NAME, WeightedRoundRobin.NAME,
+            SlidingWindowSuccessRate.NAME, ThompsonSampling.NAME);
+    public static final List<String> RESOLVERS = List.of(ScheduleResolver.NAME, NaivePoller.NAME);
+    public static final List<String> ALL = List.of("static+schedule", "wrr+schedule", "swsr+schedule",
+            "ts+schedule", "ts+naive");
+
+    private Policies() {}
+
+    /** One policy combination. */
+    public record Spec(String routing, String resolver) {
+        public Spec {
+            if (!ROUTING.contains(routing)) {
+                throw new IllegalArgumentException("unknown routing policy " + routing + "; known: " + ROUTING);
+            }
+            if (!RESOLVERS.contains(resolver)) {
+                throw new IllegalArgumentException("unknown resolver " + resolver + "; known: " + RESOLVERS);
+            }
+        }
+
+        public String name() {
+            return routing + "+" + resolver;
+        }
+
+        /** Whether it ignores NPCI limits (its R4/R5 violations are reported, not failures). */
+        public boolean bypassesLimits() {
+            return resolver.equals(NaivePoller.NAME);
+        }
+    }
+
+    public static Spec parse(String name) {
+        String[] parts = name.split("\\+", -1);
+        if (parts.length != 2) {
+            throw new IllegalArgumentException("policy must be <routing>+<resolver>, was " + name);
+        }
+        return new Spec(parts[0].trim(), parts[1].trim());
+    }
+
+    /** {@code all}, or a comma-separated list of {@code <routing>+<resolver>}; duplicates dropped, order kept. */
+    public static List<Spec> parseList(String list) {
+        List<String> names = list.equals("all") ? ALL : List.of(list.split(","));
+        List<Spec> specs = new ArrayList<>();
+        for (String n : new LinkedHashSet<>(names.stream().map(String::trim).toList())) {
+            specs.add(parse(n));
+        }
+        if (specs.isEmpty()) {
+            throw new IllegalArgumentException("no policies given");
+        }
+        return specs;
+    }
+
+    /**
+     * What a router may know about the world: the PSPs and their contracted fees, the payer banks and
+     * their agreed status-API capacities, the NPCI limits and peak hours. No incident, outcome model or
+     * ground truth.
+     */
+    public record RouterSetup(List<String> psps, long[] feesPaise, List<String> banks,
+            List<StatusCheckGate.Bank> gateBanks, StatusCheckLimits limits, PeakHours peakHours) {
+        public RouterSetup {
+            psps = List.copyOf(psps);
+            feesPaise = feesPaise.clone();
+            banks = List.copyOf(banks);
+            gateBanks = List.copyOf(gateBanks);
+            Objects.requireNonNull(limits, "limits");
+            Objects.requireNonNull(peakHours, "peakHours");
+        }
+
+        public static RouterSetup of(Scenario s) {
+            List<StatusCheckGate.Bank> gateBanks = s.banks().stream()
+                    .map(b -> new StatusCheckGate.Bank(b.id(), b.statusApiCapacityPerSecond())).toList();
+            List<PeakHours.Window> windows = s.peakWindows().stream()
+                    .map(w -> new PeakHours.Window(w.fromMinute(), w.toMinute())).toList();
+            return new RouterSetup(s.psps().stream().map(Scenario.PspSpec::id).toList(),
+                    s.psps().stream().mapToLong(Scenario.PspSpec::feePaise).toArray(),
+                    s.banks().stream().map(Scenario.BankSpec::id).toList(), gateBanks, s.statusCheckLimits(),
+                    new PeakHours(s.startTime().getOffset().getTotalSeconds(), windows));
+        }
+
+        /** PSP ids by fee, cheapest first (ties keep scenario order). */
+        public List<String> byFee() {
+            return IntStream.range(0, psps.size()).boxed()
+                    .sorted(Comparator.comparingLong((Integer i) -> feesPaise[i]).thenComparingInt(i -> i))
+                    .map(psps::get).toList();
+        }
+    }
+
+    /**
+     * A simulator router factory for {@code spec}. Each router it creates is handed to {@code created}
+     * so the caller can read the gate's counters after the run.
+     */
+    public static SimRouter.Factory factory(Spec spec, RouterSetup setup, Consumer<CoreSimRouter> created) {
+        return (pspIds, rngs) -> {
+            if (!pspIds.equals(setup.psps())) {
+                throw new IllegalArgumentException("world PSPs " + pspIds + " differ from setup " + setup.psps());
+            }
+            CoreSimRouter router = new CoreSimRouter(routing(spec.routing(), setup, rngs), (client, scheduler) -> {
+                if (spec.bypassesLimits()) {
+                    StatusCheckGate gate = new StatusCheckGate(setup.limits(), setup.gateBanks(), setup.peakHours(),
+                            client, StatusCheckGate.Mode.BYPASS);
+                    return new CoreSimRouter.Resolution(NaivePoller.everyTenSeconds(gate, scheduler), gate);
+                }
+                StatusCheckGate gate = new StatusCheckGate(setup.limits(), setup.gateBanks(), setup.peakHours(),
+                        client, StatusCheckGate.Mode.ENFORCE);
+                return new CoreSimRouter.Resolution(new ScheduleResolver(gate, scheduler,
+                        rngs.stream("router/schedule/jitter"), ScheduleResolver.Schedule.defaults()), gate);
+            });
+            created.accept(router);
+            return router;
+        };
+    }
+
+    static RoutingPolicy routing(String name, RouterSetup setup, Rngs rngs) {
+        return switch (name) {
+            case StaticPriority.NAME -> new StaticPriority(setup.byFee());
+            case WeightedRoundRobin.NAME -> new WeightedRoundRobin(setup.psps(),
+                    WeightedRoundRobin.inverseFeeWeights(setup.feesPaise()), rngs.stream("router/wrr"));
+            case SlidingWindowSuccessRate.NAME ->
+                    SlidingWindowSuccessRate.withDefaults(setup.psps(), rngs.stream("router/swsr"));
+            case ThompsonSampling.NAME -> new ThompsonSampling(setup.psps(), setup.banks(),
+                    ThompsonSampling.Config.defaults(), rngs.stream("router/ts/decision"),
+                    rngs.stream("router/ts/explore"), rngs.stream("router/ts/propensity"));
+            default -> throw new IllegalArgumentException("unknown routing policy " + name);
+        };
+    }
+}

@@ -60,6 +60,19 @@ public final class StatusApi {
     }
 
     /**
+     * The registered indeterminate attempt with this id.
+     *
+     * @throws IllegalArgumentException if there is none
+     */
+    Attempt attempt(long attemptId) {
+        Attempt attempt = inFlight.get(attemptId);
+        if (attempt == null) {
+            throw new IllegalArgumentException("no indeterminate attempt with id " + attemptId);
+        }
+        return attempt;
+    }
+
+    /**
      * Checks one attempt.
      *
      * @throws IllegalArgumentException if the attempt is not an indeterminate attempt that has responded

@@ -5,7 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import io.railguard.sim.scenario.Scenario;
 import io.railguard.sim.scenario.TestScenarios;
 import io.railguard.sim.world.Observation;
-import io.railguard.sim.world.UniformPspSelector;
+import io.railguard.sim.world.UniformRouter;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -50,7 +50,7 @@ class DeterminismTest {
 
     private List<Observation> observations(long seed) {
         List<Observation> seen = new ArrayList<>();
-        SimulationRunner.run(scenario.withIntents(20_000), seed, UniformPspSelector.factory(), seen::add);
+        SimulationRunner.run(scenario.withIntents(20_000), seed, UniformRouter.factory(), seen::add);
         return seen;
     }
 }

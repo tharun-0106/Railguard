@@ -1,0 +1,55 @@
+# Local infrastructure for the live service. Dev-only credentials; never reuse them elsewhere.
+#   docker compose up -d
+# Postgres :5432, Prometheus :9090, Grafana :3000 (admin / $GRAFANA_ADMIN_PASSWORD, default "admin").
+# The service itself runs on the host (mvnw.cmd -pl service spring-boot:run) and is scraped there.
+name: railguard
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: railguard
+      POSTGRES_USER: railguard
+      POSTGRES_PASSWORD: railguard
+    ports:
+      # Override if a local Postgres already uses 5432, e.g. RAILGUARD_DB_PORT=5433
+      # (then run the service with RAILGUARD_DB_URL=jdbc:postgresql://localhost:5433/railguard).
+      - "${RAILGUARD_DB_PORT:-5432}:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U railguard -d railguard"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  prometheus:
+    image: prom/prometheus:v3.16.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=7d
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./ops/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    extra_hosts:
+      # Lets the container reach the service on the host (needed on Linux; built in on Docker Desktop).
+      - "host.docker.internal:host-gateway"
+
+  grafana:
+    image: grafana/grafana:13.3.3
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./ops/grafana/provisioning:/etc/grafana/provisioning:ro
+      - grafana-data:/var/lib/grafana
+    depends_on:
+      - prometheus
+
+volumes:
+  postgres-data:
+  grafana-data:

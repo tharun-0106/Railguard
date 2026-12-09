@@ -14,12 +14,14 @@ import java.util.Map;
  * <p>Each bank absorbs {@code statusApiCapacityPerSecond} calls per second (fixed
  * one-second windows of simulated time). A call over capacity is refused ({@code Unavailable}) and
  * puts the bank into overload until {@code durationMs} after that call; while overloaded, new
- * attempts at the bank see higher technical-decline and timeout rates. The router may reach it only
- * through its {@code StatusCheckGate}.
+ * attempts at the bank see higher technical-decline and timeout rates. Incidents may shrink a bank's
+ * capacity for a while ({@code STATUS_API_CAPACITY_MULTIPLIER}; at least one call per second remains).
+ * The router may reach it only through its {@code StatusCheckGate}.
  */
 public final class StatusApi {
 
     private final Clock clock;
+    private final IncidentSchedule incidents;
     private final int[] capacity;
     private final long overloadMillis;
     private final long[] windowSecond;
@@ -32,7 +34,13 @@ public final class StatusApi {
     private final Map<Long, Attempt> inFlight = new HashMap<>();
 
     public StatusApi(List<Scenario.BankSpec> banks, Scenario.OverloadSpec overload, Clock clock) {
+        this(banks, overload, IncidentSchedule.none(), clock);
+    }
+
+    public StatusApi(List<Scenario.BankSpec> banks, Scenario.OverloadSpec overload, IncidentSchedule incidents,
+            Clock clock) {
         this.clock = clock;
+        this.incidents = incidents;
         int n = banks.size();
         capacity = banks.stream().mapToInt(Scenario.BankSpec::statusApiCapacityPerSecond).toArray();
         overloadMillis = overload.durationMs();
@@ -71,7 +79,7 @@ public final class StatusApi {
         callsInWindow[b]++;
         calls[b]++;
         peakPerSecond[b] = Math.max(peakPerSecond[b], callsInWindow[b]);
-        if (callsInWindow[b] > capacity[b]) {
+        if (callsInWindow[b] > capacityNow(b, now)) {
             refused[b]++;
             overloadedUntil[b] = Math.max(overloadedUntil[b], now + overloadMillis);
             return StatusCheckResult.UNAVAILABLE;
@@ -80,6 +88,12 @@ public final class StatusApi {
             return new StatusCheckResult.Resolved(attempt.trueOutcome);
         }
         return StatusCheckResult.STILL_PENDING;
+    }
+
+    private int capacityNow(int bank, long now) {
+        double m = incidents.statusCapacityMultiplier(bank, now);
+        // The tolerance keeps e.g. 60 x 0.2 (= 11.999... after severity arithmetic) at 12.
+        return m == 1 ? capacity[bank] : Math.max(1, (int) Math.floor(capacity[bank] * m + 1e-9));
     }
 
     /** Whether the bank is in an overload window now. */

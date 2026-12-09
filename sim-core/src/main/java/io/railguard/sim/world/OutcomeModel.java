@@ -21,7 +21,9 @@ import java.util.random.RandomGenerator;
  *
  * <p>Response categories are drawn with one uniform number against disjoint intervals in this order:
  * timeout, business decline, PSP-side technical decline, bank-side technical decline, pending,
- * success. If the probabilities ever sum above 1 the later categories are truncated.
+ * success. If the probabilities ever sum above 1 the later categories are truncated. Incident effects
+ * arrive as {@link Conditions}, fixed when the attempt is created; {@link Conditions#NONE} is the
+ * scenario's base behaviour.
  */
 public final class OutcomeModel {
 
@@ -103,34 +105,63 @@ public final class OutcomeModel {
      */
     public Outcome sampleResponse(int psp, int bank, int method, int band, boolean peak, boolean overloaded,
             RandomGenerator rng) {
+        return sampleResponse(psp, bank, method, band, peak, overloaded, Conditions.NONE, rng);
+    }
+
+    /** Draws the PSP's synchronous response under incident {@code conditions}. */
+    public Outcome sampleResponse(int psp, int bank, int method, int band, boolean peak, boolean overloaded,
+            Conditions conditions, RandomGenerator rng) {
         double u = rng.nextDouble();
-        double edge = pspTimeout[psp] + (overloaded ? overloadTimeoutAdd : 0);
+        double edge = timeoutEdge(psp, overloaded, conditions);
         if (u < edge) {
             return Outcome.TIMEOUT;
         }
-        edge += methodBusiness[method] * bandBusiness[band];
+        edge += businessRate(method, band);
         if (u < edge) {
             return new Outcome.BusinessDecline(pick(methodNetwork[method], Category.BUSINESS, rng));
         }
-        edge += pspTech[psp][method] * (peak ? peakTechMultiplier : 1);
+        edge += pspTechRate(psp, method, peak, conditions);
         if (u < edge) {
             return new Outcome.TechnicalDecline(pick(Network.PSP, Category.TECHNICAL, rng));
         }
-        edge += bankTech[bank] * (overloaded ? overloadTechMultiplier : 1);
+        edge += bankTechRate(bank, overloaded, conditions);
         if (u < edge) {
             return new Outcome.TechnicalDecline(pick(methodNetwork[method], Category.TECHNICAL, rng));
         }
-        edge += bankPending[bank] * methodPending[method] * pspPending[psp];
+        edge += pendingRate(psp, bank, method, conditions);
         if (u < edge) {
             return Outcome.PENDING;
         }
         return Outcome.SUCCESS;
     }
 
+    /**
+     * Ground truth: probability that an attempt with these inputs eventually moves money (immediate
+     * success, or pending or timed out and finally successful). Uses the same intervals and truncation
+     * as {@link #sampleResponse}. For evaluation only; never shown to a router.
+     */
+    public double successProbability(int psp, int bank, int method, int band, boolean peak, boolean overloaded,
+            Conditions conditions) {
+        double timeoutEnd = Math.min(1, timeoutEdge(psp, overloaded, conditions));
+        double businessEnd = Math.min(1, timeoutEnd + businessRate(method, band));
+        double pspTechEnd = Math.min(1, businessEnd + pspTechRate(psp, method, peak, conditions));
+        double bankTechEnd = Math.min(1, pspTechEnd + bankTechRate(bank, overloaded, conditions));
+        double pendingEnd = Math.min(1, bankTechEnd + pendingRate(psp, bank, method, conditions));
+        double pending = pendingEnd - bankTechEnd;
+        double success = 1 - pendingEnd;
+        return success + pending * pendingSuccess(bank, conditions) + timeoutEnd * timeoutTrueSuccess;
+    }
+
     /** Draws the hidden final outcome of a pending or timed-out attempt. */
     public Outcome sampleTrueOutcome(Outcome response, int bank, int method, RandomGenerator rng) {
+        return sampleTrueOutcome(response, bank, method, Conditions.NONE, rng);
+    }
+
+    /** Draws the hidden final outcome of a pending or timed-out attempt under incident {@code conditions}. */
+    public Outcome sampleTrueOutcome(Outcome response, int bank, int method, Conditions conditions,
+            RandomGenerator rng) {
         double success = switch (response) {
-            case Outcome.Pending p -> bankPendingSuccess[bank];
+            case Outcome.Pending p -> pendingSuccess(bank, conditions);
             case Outcome.Timeout t -> timeoutTrueSuccess;
             default -> throw new IllegalArgumentException("response is already final: " + response.kind());
         };
@@ -142,12 +173,54 @@ public final class OutcomeModel {
 
     /** Response latency in ms, at least 1 and below the PSP's timeout. */
     public long sampleLatency(int psp, RandomGenerator rng) {
-        return Math.min(pspLatency[psp].sampleLong(rng, 1), pspTimeoutMs[psp] - 1);
+        return sampleLatency(psp, Conditions.NONE, rng);
+    }
+
+    /** Response latency in ms under incident {@code conditions}, at least 1 and below the PSP's timeout. */
+    public long sampleLatency(int psp, Conditions conditions, RandomGenerator rng) {
+        long latency = pspLatency[psp].sampleLong(rng, 1);
+        if (conditions.latencyMultiplier() != 1) {
+            latency = Math.max(1, Math.round(latency * conditions.latencyMultiplier()));
+        }
+        return Math.min(latency, pspTimeoutMs[psp] - 1);
     }
 
     /** Time from a pending response to the true outcome, in ms (at least 1). */
     public long samplePendingDelay(int bank, RandomGenerator rng) {
-        return bankPendingDelay[bank].sampleLong(rng, 1);
+        return samplePendingDelay(bank, Conditions.NONE, rng);
+    }
+
+    /** Time from a pending response to the true outcome under incident {@code conditions}, in ms (at least 1). */
+    public long samplePendingDelay(int bank, Conditions conditions, RandomGenerator rng) {
+        long delay = bankPendingDelay[bank].sampleLong(rng, 1);
+        if (conditions.pendingDelayMultiplier() != 1) {
+            delay = Math.max(1, Math.round(delay * conditions.pendingDelayMultiplier()));
+        }
+        return delay;
+    }
+
+    private double timeoutEdge(int psp, boolean overloaded, Conditions c) {
+        return pspTimeout[psp] + (overloaded ? overloadTimeoutAdd : 0) + c.timeoutAdd();
+    }
+
+    private double businessRate(int method, int band) {
+        return methodBusiness[method] * bandBusiness[band];
+    }
+
+    private double pspTechRate(int psp, int method, boolean peak, Conditions c) {
+        return pspTech[psp][method] * (peak ? peakTechMultiplier : 1) + c.pspTechAdd();
+    }
+
+    private double bankTechRate(int bank, boolean overloaded, Conditions c) {
+        return bankTech[bank] * (overloaded ? overloadTechMultiplier : 1) + c.bankTechAdd();
+    }
+
+    private double pendingRate(int psp, int bank, int method, Conditions c) {
+        return bankPending[bank] * methodPending[method] * pspPending[psp] + c.pendingAdd();
+    }
+
+    private double pendingSuccess(int bank, Conditions c) {
+        return c.overridesPendingSuccess() ? c.pendingSuccess() : bankPendingSuccess[bank];
     }
 
     public long timeoutMs(int psp) {

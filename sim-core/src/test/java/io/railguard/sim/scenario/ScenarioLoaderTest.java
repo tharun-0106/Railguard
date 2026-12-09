@@ -6,9 +6,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.railguard.core.payment.PaymentMethod;
+import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.OffsetDateTime;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
@@ -80,5 +83,61 @@ class ScenarioLoaderTest {
         assertThatThrownBy(() -> loader.load(Path.of("no-such-scenario.yaml")))
                 .isInstanceOf(ScenarioException.class)
                 .hasMessageContaining("no-such-scenario.yaml");
+    }
+
+    @Test
+    void fileWithBaseReplacesWholeTopLevelKeys(@TempDir Path dir) throws IOException {
+        Files.writeString(dir.resolve("world.yaml"), baselineYaml());
+        Files.createDirectories(dir.resolve("set"));
+        Path child = dir.resolve("set").resolve("child.yaml");
+        Files.writeString(child, """
+                base: ../world.yaml
+                name: child
+                description: A child scenario.
+                peakWindows:
+                  - { from: "18:00", to: "19:00" }
+                """);
+
+        Scenario s = loader.load(child);
+        Scenario base = TestScenarios.baseline();
+
+        assertThat(s.name()).isEqualTo("child");
+        assertThat(s.peakWindows()).hasSize(1);
+        assertThat(s.psps()).isEqualTo(base.psps());
+        assertThat(s.banks()).isEqualTo(base.banks());
+        assertThat(s.statusCheckLimits()).isEqualTo(base.statusCheckLimits());
+    }
+
+    @Test
+    void childStillFailsOnUnknownKeys(@TempDir Path dir) throws IOException {
+        Files.writeString(dir.resolve("world.yaml"), baselineYaml());
+        Path child = dir.resolve("child.yaml");
+        Files.writeString(child, "base: world.yaml\nnmae: typo\n");
+
+        assertThatThrownBy(() -> loader.load(child))
+                .isInstanceOf(ScenarioException.class)
+                .hasMessageContaining("nmae");
+    }
+
+    @Test
+    void baseWithABaseIsRejected(@TempDir Path dir) throws IOException {
+        Files.writeString(dir.resolve("world.yaml"), baselineYaml());
+        Files.writeString(dir.resolve("middle.yaml"), "base: world.yaml\nname: middle\n");
+        Path child = dir.resolve("child.yaml");
+        Files.writeString(child, "base: middle.yaml\nname: child\n");
+
+        assertThatThrownBy(() -> loader.load(child))
+                .isInstanceOf(ScenarioException.class)
+                .hasMessageContaining("only one level");
+    }
+
+    @Test
+    void missingBaseIsReported(@TempDir Path dir) throws IOException {
+        Path child = dir.resolve("child.yaml");
+        Files.writeString(child, "base: nowhere.yaml\nname: child\n");
+
+        assertThatThrownBy(() -> loader.load(child))
+                .isInstanceOf(ScenarioException.class)
+                .hasMessageContaining("nowhere.yaml");
     }
 }

@@ -28,6 +28,7 @@ public final class PaymentWorld {
     private final Simulation simulation;
     private final LocalCalendar calendar;
     private final OutcomeModel model;
+    private final IncidentSchedule incidents;
     private final StatusApi statusApi;
     private final ArrivalProcess arrivals;
     private final PspSelector selector;
@@ -65,7 +66,8 @@ public final class PaymentWorld {
         this.simulation = new Simulation(new VirtualClock(scenario.startMillis()));
         this.calendar = LocalCalendar.of(scenario);
         this.model = new OutcomeModel(scenario);
-        this.statusApi = new StatusApi(scenario.banks(), scenario.statusApiOverload(), simulation.clock());
+        this.incidents = IncidentSchedule.of(scenario);
+        this.statusApi = new StatusApi(scenario.banks(), scenario.statusApiOverload(), incidents, simulation.clock());
         this.arrivals = new ArrivalProcess(scenario, calendar, rngs.stream("arrivals"));
         this.pspIds = scenario.psps().stream().map(Scenario.PspSpec::id).toList();
         this.bankIds = scenario.banks().stream().map(Scenario.BankSpec::id).toList();
@@ -164,20 +166,21 @@ public final class PaymentWorld {
 
         int psp = pspIndex(selector.choose(context));
         Attempt a = new Attempt(nextAttemptId++, context.intentId(), psp, bank, methods[m], band, amount, now);
-        a.response = model.sampleResponse(psp, bank, m, band, peak, statusApi.isOverloaded(bank), outcomeRng);
+        Conditions c = incidents.conditions(psp, bank, m, now);
+        a.response = model.sampleResponse(psp, bank, m, band, peak, statusApi.isOverloaded(bank), c, outcomeRng);
         switch (a.response) {
             case Outcome.Timeout t -> {
                 a.respondAt = now + model.timeoutMs(psp);
-                a.trueOutcome = model.sampleTrueOutcome(a.response, bank, m, resolutionRng);
+                a.trueOutcome = model.sampleTrueOutcome(a.response, bank, m, c, resolutionRng);
                 a.resolvedAt = a.respondAt;
             }
             case Outcome.Pending p -> {
-                a.respondAt = now + model.sampleLatency(psp, latencyRng);
-                a.trueOutcome = model.sampleTrueOutcome(a.response, bank, m, resolutionRng);
-                a.resolvedAt = a.respondAt + model.samplePendingDelay(bank, resolutionRng);
+                a.respondAt = now + model.sampleLatency(psp, c, latencyRng);
+                a.trueOutcome = model.sampleTrueOutcome(a.response, bank, m, c, resolutionRng);
+                a.resolvedAt = a.respondAt + model.samplePendingDelay(bank, c, resolutionRng);
             }
             default -> {
-                a.respondAt = now + model.sampleLatency(psp, latencyRng);
+                a.respondAt = now + model.sampleLatency(psp, c, latencyRng);
                 a.trueOutcome = a.response;
                 a.resolvedAt = a.respondAt;
             }

@@ -10,6 +10,7 @@ import io.railguard.sim.dist.Categorical;
 import io.railguard.sim.dist.LogNormal;
 import io.railguard.sim.engine.Rngs;
 import io.railguard.sim.engine.Simulation;
+import io.railguard.sim.metrics.RunMetrics;
 import io.railguard.sim.scenario.Scenario;
 import io.railguard.sim.time.VirtualClock;
 import io.railguard.sim.truth.GroundTruth;
@@ -46,6 +47,7 @@ public final class PaymentWorld {
     private final GroundTruthRecorder truth;
     private final ResultHasher hasher;
     private final CalibrationStats stats;
+    private final RunMetrics metrics;
     private final Actions actions = new Actions();
 
     private final List<String> pspIds;
@@ -102,6 +104,8 @@ public final class PaymentWorld {
         this.truth = new GroundTruthRecorder(scenario, simulation, model, incidents, calendar, statusApi, audit);
         this.hasher = new ResultHasher(pspIds, bankIds);
         this.stats = new CalibrationStats(pspIds.size(), bankIds.size(), scenario.methods().size());
+        this.metrics = new RunMetrics(scenario.startMillis(), scenario.durationHours() * 60, scenario.methods().size(),
+                bankIds.size());
 
         this.methods = scenario.methods().stream().map(Scenario.MethodSpec::method).toArray(PaymentMethod[]::new);
         this.methodAmount = scenario.methods().stream().map(Scenario.MethodSpec::amountPaise).toArray(LogNormal[]::new);
@@ -131,8 +135,19 @@ public final class PaymentWorld {
         ran = true;
         truth.start();
         scheduleNextArrival();
-        simulation.runUntil(scenario.endMillis() + drainMillis);
+        long cutoff = scenario.endMillis() + drainMillis;
+        simulation.runUntil(cutoff);
         truth.finish();
+        int banks = bankIds.size();
+        int[] peak = new int[banks];
+        long[] calls = new long[banks];
+        long[] refused = new long[banks];
+        for (int b = 0; b < banks; b++) {
+            peak[b] = statusApi.peakCallsPerSecond(b);
+            calls[b] = statusApi.calls(b);
+            refused[b] = statusApi.refused(b);
+        }
+        metrics.finish(cutoff, peak, calls, refused);
     }
 
     public Scenario scenario() {
@@ -161,6 +176,11 @@ public final class PaymentWorld {
 
     public CalibrationStats stats() {
         return stats;
+    }
+
+    /** Evaluation metrics of the run (ground truth included): read only after {@link #run()}. */
+    public RunMetrics metrics() {
+        return metrics;
     }
 
     /** Simulator ground truth. Reading it before {@link #run()} returns is an R8 violation and yields no data. */
@@ -212,6 +232,7 @@ public final class PaymentWorld {
         intentBank[(int) intentId] = (short) bank;
         intentAmount[(int) intentId] = amount;
         truth.countIntent(m, band, bank);
+        metrics.intentArrived(intentId, simulation.now(), m, bank);
         startAttempt(intentId);
         scheduleNextArrival();
     }
@@ -228,7 +249,7 @@ public final class PaymentWorld {
         int attemptNumber = ++intentAttempts[i];
         PaymentContext context = new PaymentContext(intentId, methods[m], amount, band, bankIds.get(bank), hour);
 
-        Decision decision = router.route(context);
+        Decision decision = router.route(context, now);
         int psp = pspIndex(decision.chosenPsp());
         Attempt a = new Attempt(nextAttemptId++, intentId, attemptNumber, psp, bank, methods[m], band, amount, now);
         attempts++;
@@ -254,6 +275,9 @@ public final class PaymentWorld {
         if (a.isIndeterminate() && webhookRng.nextDouble() < webhookProbability) {
             a.webhookAt = a.resolvedAt + webhookDelay.sampleLong(webhookRng, 1);
         }
+        if (a.trueOutcome instanceof Outcome.Success) {
+            metrics.intentSucceeds(intentId, amount);
+        }
         hasher.recordDecision(now, a, decision);
         audit.attemptStarted(now, a.id, intentId, attemptNumber, psp, bank, decision, a.trueOutcome);
         stats.recordAttempt(a, m, hour, peak);
@@ -264,6 +288,7 @@ public final class PaymentWorld {
         hasher.recordResponse(a);
         if (a.isIndeterminate()) {
             statusApi.register(a);
+            metrics.attemptIndeterminate(a.id, a.createdAt);
             if (a.webhookAt != Attempt.NO_WEBHOOK) {
                 simulation.schedule(a.webhookAt, () -> onWebhook(a));
             }
@@ -277,6 +302,7 @@ public final class PaymentWorld {
         hasher.recordWebhook(a);
         stats.recordWebhookDelivered();
         audit.outcomeKnown(a.webhookAt, a.id, a.trueOutcome);
+        metrics.finalOutcomeLearned(a.id, a.webhookAt);
         deliver(observation(a, Observation.Source.WEBHOOK, a.webhookAt, a.trueOutcome, null));
     }
 
@@ -284,6 +310,7 @@ public final class PaymentWorld {
         long now = simulation.now();
         Attempt a = statusApi.attempt(attemptId);
         statusChecks++;
+        metrics.statusCheck();
         audit.statusCheck(now, attemptId, customerInitiated);
         StatusCheckResult result = statusApi.check(attemptId);
         hasher.recordCheck(now, attemptId, customerInitiated, result);
@@ -291,6 +318,7 @@ public final class PaymentWorld {
         if (result instanceof StatusCheckResult.Resolved r) {
             seen = r.outcome();
             audit.outcomeKnown(now, attemptId, seen);
+            metrics.finalOutcomeLearned(attemptId, now);
         }
         deliver(observation(a, Observation.Source.STATUS_CHECK, now, seen, result));
     }

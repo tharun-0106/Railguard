@@ -1,0 +1,243 @@
+package io.railguard.experiments;
+
+import io.railguard.sim.scenario.Scenario;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.function.ToDoubleFunction;
+
+/**
+ * Writes an experiment's results: one CSV row per run, a CSV of means with bootstrap CIs, and a
+ * generated markdown section in {@code RESULTS.md} between {@code <!-- BEGIN GENERATED <label> -->}
+ * and {@code <!-- END GENERATED <label> -->} markers, leaving hand-written sections alone. Output
+ * contains no wall-clock times, so the same runs always give the same bytes.
+ */
+public final class ResultsWriter {
+
+    /** A reported metric: name, how to read it from a run, and how to print it. */
+    record Metric(String name, String header, ToDoubleFunction<RunSummary> value, String format) {}
+
+    static final List<Metric> METRICS = List.of(
+            new Metric("success_rate", "Success %", r -> 100 * r.successRate(), "%.2f"),
+            new Metric("incident_success_rate", "Incident-window success %", r -> 100 * r.incidentSuccessRate(),
+                    "%.2f"),
+            new Metric("gmv_crore", "GMV (₹ cr)", RunSummary::gmvCrore, "%.2f"),
+            new Metric("checks_per_indeterminate", "Checks per indeterminate", RunSummary::checksPerIndeterminate,
+                    "%.2f"),
+            new Metric("peak_calls_per_second", "Peak calls/s, one bank", r -> r.peakCallsPerSecond(), "%.1f"),
+            new Metric("ttr_p50_min", "Resolution p50 (min)", r -> r.ttrP50Ms() / 60_000.0, "%.1f"),
+            new Metric("ttr_p90_min", "Resolution p90 (min)", r -> r.ttrP90Ms() / 60_000.0, "%.1f"),
+            new Metric("resolved_10min_pct", "Resolved ≤ 10 min %", r -> 100 * r.resolvedWithin10MinShare(), "%.1f"),
+            new Metric("npci_violations", "NPCI violations", r -> r.npciViolations(), "%.0f"));
+
+    private ResultsWriter() {}
+
+    /** One row per run. */
+    static String runsCsv(List<RunSummary> runs) {
+        StringBuilder b = new StringBuilder("set,scenario,policy,seed,bypasses_limits,intents,successes,"
+                + "incident_intents,incident_successes,gmv_paise,status_checks,indeterminate,peak_calls_per_second,"
+                + "status_api_refused,ttr_eligible,ttr_p50_ms,ttr_p90_ms,resolved_within_10min,npci_violations,"
+                + "other_violations,gate_deferrals,results_sha256\n");
+        for (RunSummary r : runs) {
+            b.append(String.join(",", r.set(), r.scenario(), r.policy(), Long.toString(r.seed()),
+                    Boolean.toString(r.bypassesLimits()), Long.toString(r.intents()), Long.toString(r.successes()),
+                    Long.toString(r.incidentIntents()), Long.toString(r.incidentSuccesses()),
+                    Long.toString(r.gmvPaise()), Long.toString(r.statusChecks()), Long.toString(r.indeterminate()),
+                    Integer.toString(r.peakCallsPerSecond()), Long.toString(r.statusApiRefused()),
+                    Long.toString(r.ttrEligible()), Long.toString(r.ttrP50Ms()), Long.toString(r.ttrP90Ms()),
+                    Long.toString(r.resolvedWithin10Min()), Long.toString(r.npciViolations()),
+                    Long.toString(r.otherViolations()), Long.toString(r.gateDeferrals()), r.resultsSha256()))
+                    .append('\n');
+        }
+        return b.toString();
+    }
+
+    /** Mean and 95% bootstrap CI per (scenario, policy, metric). */
+    static String summaryCsv(List<Scenario> scenarios, List<Policies.Spec> policies, List<RunSummary> runs) {
+        StringBuilder b = new StringBuilder("set,scenario,policy,metric,mean,ci_low,ci_high,n\n");
+        for (Scenario s : scenarios) {
+            for (Policies.Spec p : policies) {
+                List<RunSummary> cell = cell(runs, s.name(), p.name());
+                for (Metric m : METRICS) {
+                    Bootstrap.Ci ci = ci(cell, s.name(), p.name(), m);
+                    b.append(String.format(Locale.ROOT, "%s,%s,%s,%s,%s,%s,%s,%d%n", cell.getFirst().set(), s.name(),
+                            p.name(), m.name(), num(ci.mean()), num(ci.low()), num(ci.high()), ci.n()));
+                }
+            }
+        }
+        return b.toString();
+    }
+
+    /** The generated markdown section, markers included. */
+    static String markdown(String label, String command, String set, List<Scenario> scenarios,
+            List<Policies.Spec> policies, List<RunSummary> runs, int seeds, String chartDir) {
+        StringBuilder b = new StringBuilder();
+        b.append("<!-- BEGIN GENERATED ").append(label).append(" -->\n");
+        b.append("## Baselines on ").append(set).append(" scenarios\n\n");
+        long minIntents = runs.stream().mapToLong(RunSummary::intents).min().orElse(0);
+        long maxIntents = runs.stream().mapToLong(RunSummary::intents).max().orElse(0);
+        b.append(String.format(Locale.ROOT, "Generated by `%s`. Set **%s**, %d scenarios, seeds 1–%d, %,d–%,d intents "
+                + "per run. Each cell is the mean over seeds with a 95%% percentile bootstrap CI over seeds "
+                + "(%,d resamples) in brackets. Every run was audited; seed 1 of every (scenario, policy) ran twice "
+                + "with identical results hashes (R6).%n%n", command, set, scenarios.size(), seeds, minIntents,
+                maxIntents, Bootstrap.RESAMPLES));
+        b.append("""
+                Policies: routing `static` (cheapest fee always), `wrr` (weighted random split, weights ∝ 1/fee), \
+                `swsr` (ε-greedy on 5-min success rate per PSP and method, ε = 0.05), `ts` (Thompson sampling, \
+                hierarchical PSP → method → bank, 15-min half-life, γ = 0.02 uniform floor); resolver `schedule` \
+                (webhook first, checks at 90 s, ~10 min, ~60 min through the NPCI gate) or `naive` (check every \
+                10 s until resolved, **bypasses NPCI limits** — a reference for what limits prevent, not a \
+                budget-matched comparison; marked †). One attempt per intent: no cascade yet.
+
+                Metrics: **success** = intents that eventually moved money (ground truth, pending included) / \
+                intents. **Incident-window success** = the same over intents that arrived while an incident was \
+                active and whose method and payer bank it covers (any PSP). **Checks per indeterminate** = status \
+                calls / attempts that answered pending or timed out. **Peak calls/s** = the most status calls one \
+                bank received in one second. **Resolution** = time from attempt creation until the router learned \
+                the final outcome, for indeterminate attempts created ≥ 2 h before the run stopped; 120 min means \
+                "not resolved within 2 h". **NPCI violations** = auditor R4 + R5 counts per run. Outage detection \
+                is not implemented yet (n/a).
+
+                """);
+
+        b.append("### All scenarios pooled\n\n");
+        b.append("Per seed, the plain average over scenarios; CI over seeds.\n\n");
+        b.append("| Policy | Success % | Incident-window success % | NPCI violations |\n| --- | ---: | ---: | ---: |\n");
+        for (Policies.Spec p : policies) {
+            double[] success = new double[seeds];
+            double[] incident = new double[seeds];
+            double[] npci = new double[seeds];
+            for (int seed = 1; seed <= seeds; seed++) {
+                int k = 0;
+                int ki = 0;
+                for (Scenario s : scenarios) {
+                    for (RunSummary r : cell(runs, s.name(), p.name())) {
+                        if (r.seed() == seed) {
+                            success[seed - 1] += 100 * r.successRate();
+                            npci[seed - 1] += r.npciViolations();
+                            k++;
+                            if (!Double.isNaN(r.incidentSuccessRate())) {
+                                incident[seed - 1] += 100 * r.incidentSuccessRate();
+                                ki++;
+                            }
+                        }
+                    }
+                }
+                success[seed - 1] /= k;
+                npci[seed - 1] /= k;
+                incident[seed - 1] = ki == 0 ? Double.NaN : incident[seed - 1] / ki;
+            }
+            b.append("| ").append(policyLabel(p)).append(" | ")
+                    .append(cellText(Bootstrap.meanCi(success, "pooled|" + p.name() + "|success"), "%.2f"))
+                    .append(" | ")
+                    .append(cellText(Bootstrap.meanCi(incident, "pooled|" + p.name() + "|incident"), "%.2f"))
+                    .append(" | ")
+                    .append(cellText(Bootstrap.meanCi(npci, "pooled|" + p.name() + "|npci"), "%.0f"))
+                    .append(" |\n");
+        }
+        b.append('\n');
+
+        for (Scenario s : scenarios) {
+            b.append("### ").append(s.name()).append("\n\n");
+            b.append(s.description()).append("\n\n");
+            b.append("| Policy |");
+            METRICS.forEach(m -> b.append(' ').append(m.header()).append(" |"));
+            b.append(" Detection |\n| --- |");
+            METRICS.forEach(m -> b.append(" ---: |"));
+            b.append(" :---: |\n");
+            for (Policies.Spec p : policies) {
+                List<RunSummary> cell = cell(runs, s.name(), p.name());
+                b.append("| ").append(policyLabel(p)).append(" |");
+                for (Metric m : METRICS) {
+                    b.append(' ').append(cellText(ci(cell, s.name(), p.name(), m), m.format())).append(" |");
+                }
+                b.append(" n/a |\n");
+            }
+            b.append('\n');
+            b.append("![Success rate over time, ").append(s.name()).append("](").append(chartDir).append('/')
+                    .append(Charts.fileName(label, s.name())).append(")\n\n");
+        }
+        b.append("<!-- END GENERATED ").append(label).append(" -->\n");
+        return b.toString();
+    }
+
+    /**
+     * Replaces the marked section of {@code document}, or appends it if the markers are absent. The
+     * text outside the markers is kept byte for byte.
+     */
+    static String replaceSection(String document, String label, String section) {
+        String begin = "<!-- BEGIN GENERATED " + label + " -->";
+        String end = "<!-- END GENERATED " + label + " -->";
+        int from = document.indexOf(begin);
+        int to = document.indexOf(end);
+        if (from < 0 || to < 0) {
+            if (from >= 0 || to >= 0) {
+                throw new IllegalArgumentException("only one of the markers for " + label + " is present");
+            }
+            String sep = document.isEmpty() || document.endsWith("\n\n") ? "" : document.endsWith("\n") ? "\n" : "\n\n";
+            return document + sep + section;
+        }
+        int after = to + end.length();
+        if (after < document.length() && document.charAt(after) == '\n') {
+            after++;
+        }
+        return document.substring(0, from) + section + document.substring(after);
+    }
+
+    static void write(Path file, String content) {
+        try {
+            Files.createDirectories(file.toAbsolutePath().getParent());
+            Files.writeString(file, content, StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            throw new UncheckedIOException("cannot write " + file, e);
+        }
+    }
+
+    static String read(Path file) {
+        try {
+            return Files.exists(file) ? Files.readString(file, StandardCharsets.UTF_8) : "";
+        } catch (IOException e) {
+            throw new UncheckedIOException("cannot read " + file, e);
+        }
+    }
+
+    static List<RunSummary> cell(List<RunSummary> runs, String scenario, String policy) {
+        List<RunSummary> out = new ArrayList<>();
+        for (RunSummary r : runs) {
+            if (r.scenario().equals(scenario) && r.policy().equals(policy)) {
+                out.add(r);
+            }
+        }
+        return out;
+    }
+
+    static Bootstrap.Ci ci(List<RunSummary> cell, String scenario, String policy, Metric m) {
+        double[] values = cell.stream().mapToDouble(m.value()).toArray();
+        return Bootstrap.meanCi(values, scenario + "|" + policy + "|" + m.name());
+    }
+
+    static String policyLabel(Policies.Spec p) {
+        return "`" + p.name() + "`" + (p.bypassesLimits() ? " †" : "");
+    }
+
+    static String cellText(Bootstrap.Ci ci, String format) {
+        if (Double.isNaN(ci.mean())) {
+            return "—";
+        }
+        String mean = String.format(Locale.ROOT, format, ci.mean());
+        if (ci.low() == ci.high()) {
+            return mean;
+        }
+        return mean + " [" + String.format(Locale.ROOT, format, ci.low()) + ", "
+                + String.format(Locale.ROOT, format, ci.high()) + "]";
+    }
+
+    private static String num(double v) {
+        return Double.isNaN(v) ? "" : String.format(Locale.ROOT, "%.6f", v);
+    }
+}

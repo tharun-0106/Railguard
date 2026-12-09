@@ -33,7 +33,7 @@ final class TestRouters {
         }
 
         @Override
-        public Decision route(PaymentContext context) {
+        public Decision route(PaymentContext context, long nowMillis) {
             int n = attemptsByIntent.merge(context.intentId(), 1, Integer::sum);
             String psp = psps.get((n - 1) % psps.size());
             List<Decision.Candidate> candidates = psps.stream()
@@ -179,8 +179,8 @@ final class TestRouters {
         }
 
         @Override
-        public Decision route(PaymentContext context) {
-            Decision d = super.route(context);
+        public Decision route(PaymentContext context, long nowMillis) {
+            Decision d = super.route(context, nowMillis);
             return new Decision(d.policy(), d.candidates(), d.chosenPsp(), 0.0, d.reason());
         }
     }

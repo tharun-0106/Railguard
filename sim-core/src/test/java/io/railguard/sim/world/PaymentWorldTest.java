@@ -150,7 +150,7 @@ class PaymentWorldTest {
 
     @Test
     void routerMustChooseAKnownPsp() {
-        var world = new PaymentWorld(scenario, SEED, (ids, rngs) -> context ->
+        var world = new PaymentWorld(scenario, SEED, (ids, rngs) -> (context, now) ->
                 new Decision("bad", List.of(new Decision.Candidate("psp-x", 1)), "psp-x", 1, ""),
                 ObservationListener.NONE);
 
@@ -160,7 +160,7 @@ class PaymentWorldTest {
     @Test
     void routerSeesTheIntentsContext() {
         List<String> banks = new ArrayList<>();
-        var world = new PaymentWorld(scenario.withIntents(2_000), SEED, (ids, rngs) -> context -> {
+        var world = new PaymentWorld(scenario.withIntents(2_000), SEED, (ids, rngs) -> (context, now) -> {
             banks.add(context.bank());
             assertThat(context.amountPaise()).isPositive();
             assertThat(context.amountBand()).isBetween(0, scenario.amountBands().size() - 1);

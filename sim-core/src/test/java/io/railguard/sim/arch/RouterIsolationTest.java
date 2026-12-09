@@ -29,7 +29,8 @@ class RouterIsolationTest {
     static final ArchRule ROUTERS_DO_NOT_SEE_GROUND_TRUTH = noClasses()
             .that().implement(SimRouter.class)
             .should().dependOnClassesThat().resideInAnyPackage(
-                    "io.railguard.sim.truth..", "io.railguard.sim.audit..", "io.railguard.sim.scenario..")
+                    "io.railguard.sim.truth..", "io.railguard.sim.audit..", "io.railguard.sim.scenario..",
+                    "io.railguard.sim.metrics..")
             .orShould().dependOnClassesThat().haveSimpleNameStartingWith("Attempt")
             .orShould().dependOnClassesThat().haveFullyQualifiedName("io.railguard.sim.world.OutcomeModel")
             .orShould().dependOnClassesThat().haveFullyQualifiedName("io.railguard.sim.world.IncidentSchedule")
@@ -64,7 +65,7 @@ class RouterIsolationTest {
         GroundTruth truth;
 
         @Override
-        public Decision route(PaymentContext context) {
+        public Decision route(PaymentContext context, long nowMillis) {
             return new Decision("peek", List.of(), String.valueOf(truth.minutes()), 1, "");
         }
     }
@@ -73,7 +74,7 @@ class RouterIsolationTest {
         Attempt attempt;
 
         @Override
-        public Decision route(PaymentContext context) {
+        public Decision route(PaymentContext context, long nowMillis) {
             return new Decision("peek", List.of(), String.valueOf(attempt.trueOutcome()), 1, "");
         }
     }
@@ -82,7 +83,7 @@ class RouterIsolationTest {
         OutcomeModel model;
 
         @Override
-        public Decision route(PaymentContext context) {
+        public Decision route(PaymentContext context, long nowMillis) {
             return new Decision("peek", List.of(), String.valueOf(model.timeoutMs(0)), 1, "");
         }
     }
@@ -91,7 +92,7 @@ class RouterIsolationTest {
         Scenario scenario;
 
         @Override
-        public Decision route(PaymentContext context) {
+        public Decision route(PaymentContext context, long nowMillis) {
             return new Decision("peek", List.of(), scenario.name(), 1, "");
         }
     }

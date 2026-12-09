@@ -24,6 +24,6 @@ public final class SimulationRunner {
         world.run();
         return new SimulationResult(scenario.name(), seed, world.intents(), world.attempts(), world.statusChecks(),
                 world.simulation().processedEvents(), world.hashedRecords(), world.resultsSha256(),
-                CalibrationReport.of(scenario, world.stats()), auditor.report(), world.groundTruth());
+                CalibrationReport.of(scenario, world.stats()), auditor.report(), world.groundTruth(), world.metrics());
     }
 }

@@ -2,6 +2,7 @@ package io.railguard.sim.run;
 
 import io.railguard.sim.audit.AuditFailedException;
 import io.railguard.sim.audit.AuditReport;
+import io.railguard.sim.metrics.RunMetrics;
 import io.railguard.sim.truth.GroundTruth;
 
 /**
@@ -19,10 +20,12 @@ import io.railguard.sim.truth.GroundTruth;
  * @param calibration   calibration report
  * @param audit         invariant audit of the run (R6 not yet checked: it needs a rerun)
  * @param groundTruth   simulator ground truth, for evaluation only
+ * @param metrics       outcomes, resolution times and status-API load, for evaluation only
  */
 public record SimulationResult(
         String scenario, long seed, long intents, long attempts, long statusChecks, long events, long records,
-        String resultsSha256, CalibrationReport calibration, AuditReport audit, GroundTruth groundTruth) {
+        String resultsSha256, CalibrationReport calibration, AuditReport audit, GroundTruth groundTruth,
+        RunMetrics metrics) {
 
     /**
      * Returns this result if the audit passed.

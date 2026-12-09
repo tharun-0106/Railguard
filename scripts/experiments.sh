@@ -4,4 +4,5 @@
 set -eu
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 "$ROOT/mvnw" -q -B -f "$ROOT/pom.xml" -pl experiments -am package -DskipTests
+cd "$ROOT" # default --scenarios and --out paths are relative to the repository root
 exec java -jar "$ROOT/experiments/target/railguard-experiments.jar" "$@"

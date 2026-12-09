@@ -1,0 +1,21 @@
+# Build output
+target/
+
+# jqwik failure database (per machine)
+.jqwik-database
+
+# IDEs
+.idea/
+*.iml
+.vscode/
+.classpath
+.project
+.settings/
+.factorypath
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Local env
+.env

@@ -58,6 +58,51 @@ class ExperimentsMainTest {
     }
 
     @Test
+    void parsesScenarioFilterAndReportName() {
+        ExperimentsMain.Options o = ExperimentsMain.parse(List.of("--set", "holdout", "--policies",
+                "ts+schedule,ts-pa+schedule,ts-lambda+schedule", "--only", "pending_surge, upi_2025_03_replay",
+                "--seeds", "50", "--report", "pending-aware"));
+
+        assertThat(o.only()).containsExactly("pending_surge", "upi_2025_03_replay");
+        assertThat(o.report()).isEqualTo("pending-aware");
+        assertThat(ExperimentsMain.command(o)).isEqualTo("scripts\\experiments.cmd --set holdout --policies "
+                + "ts+schedule,ts-pa+schedule,ts-lambda+schedule --seeds 50 --only pending_surge,upi_2025_03_replay "
+                + "--report pending-aware");
+        assertThat(Policies.parseList(o.policies())).extracting(Policies.Spec::routing)
+                .containsExactly("ts", "ts-pa", "ts-lambda");
+        assertThat(ExperimentsMain.parse(List.of()).report()).isEqualTo("baselines");
+        assertThat(ExperimentsMain.parse(List.of()).only()).isEmpty();
+    }
+
+    @Test
+    void unknownScenarioNameIsRejected() {
+        assertThat(run("--only", "nope", "--scenarios", scenarios.toString())).isEqualTo(2);
+        assertThat(err.toString(StandardCharsets.UTF_8)).contains("unknown scenario nope; known: [pending_surge]");
+    }
+
+    /** A named report gets its own section, CSVs and charts and leaves the baselines section alone. */
+    @Test
+    void namedReportWritesItsOwnSection(@TempDir Path outDir) throws IOException {
+        assertThat(quickRun(outDir, 4)).isZero();
+        String baselines = Files.readString(outDir.resolve("RESULTS.md"));
+
+        assertThat(run("--set", "holdout", "--policies", "ts+schedule,ts-pa+schedule,ts-lambda+schedule", "--only",
+                "pending_surge", "--report", "pending-aware", "--seeds", "2", "--intents", "15000", "--scenarios",
+                scenarios.toString(), "--out", outDir.toString())).as(err.toString(StandardCharsets.UTF_8)).isZero();
+
+        String both = Files.readString(outDir.resolve("RESULTS.md"));
+        assertThat(both).startsWith(baselines);
+        String section = both.substring(baselines.length());
+        assertThat(section).contains("<!-- BEGIN GENERATED pending-aware-holdout -->",
+                "## Pending-aware posterior on holdout scenarios", "`ts+schedule`", "`ts-pa+schedule`",
+                "`ts-lambda+schedule`", "fixed before any run and not tuned", "--only pending_surge --report pending-aware",
+                "charts/pending-aware-holdout-pending_surge.png");
+        assertThat(outDir.resolve("charts").resolve("pending-aware-holdout-pending_surge.png")).isNotEmptyFile();
+        assertThat(Files.readAllLines(outDir.resolve("results").resolve("pending-aware-holdout-runs.csv")))
+                .hasSize(1 + 3 * 2);
+    }
+
+    @Test
     void helpPrintsUsage() {
         assertThat(run("--help")).isZero();
         assertThat(out.toString(StandardCharsets.UTF_8)).startsWith("usage:");
@@ -73,6 +118,8 @@ class ExperimentsMainTest {
         "--policies ts+poll        | unknown resolver poll",
         "--policies greedy+naive   | unknown routing policy greedy",
         "--fast                    | unknown argument --fast",
+        "--report Pending_Aware    | --report must be lower-case words",
+        "--only ,                  | --only needs at least one scenario name",
     })
     void rejectsBadArguments(String commandLine, String message) {
         assertThat(run(commandLine.split(" "))).isEqualTo(2);

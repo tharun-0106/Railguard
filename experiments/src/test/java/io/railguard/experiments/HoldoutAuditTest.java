@@ -6,18 +6,22 @@ import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 
 /**
- * Every policy on every holdout scenario, at reduced volume, passes the auditor (the naive poller
- * only breaks R4/R5, by design), and the runner's R6 rerun agrees. Also sanity-checks that the
+ * Every policy, pending-aware variants included, on every holdout scenario, at reduced volume,
+ * passes the auditor (the naive poller only breaks R4/R5, by design), and the runner's R6 rerun agrees. Also sanity-checks that the
  * policies behave differently and the gate binds for nobody but the naive poller.
  */
 class HoldoutAuditTest {
 
     @Test
     void everyPolicyOnEveryHoldoutScenarioIsClean() {
-        ExperimentRunner.Config config = new ExperimentRunner.Config("holdout", Policies.parseList("all"), 1, 20_000,
+        List<Policies.Spec> policies = new ArrayList<>(Policies.parseList("all"));
+        policies.addAll(Policies.parseList("ts-pa+schedule,ts-lambda+schedule"));
+        ExperimentRunner.Config config = new ExperimentRunner.Config("holdout", policies, 1, 20_000,
                 Runtime.getRuntime().availableProcessors(), Path.of("..", "scenarios"));
 
         ExperimentRunner.Outcome outcome = ExperimentRunner.run(config,
@@ -25,7 +29,7 @@ class HoldoutAuditTest {
 
         assertThat(outcome.failures()).isEmpty();
         assertThat(outcome.scenarios()).hasSize(8);
-        assertThat(outcome.runs()).hasSize(8 * 5);
+        assertThat(outcome.runs()).hasSize(8 * 7);
         for (RunSummary r : outcome.runs()) {
             assertThat(r.otherViolations()).as(r.scenario() + " " + r.policy()).isZero();
             if (r.bypassesLimits()) {

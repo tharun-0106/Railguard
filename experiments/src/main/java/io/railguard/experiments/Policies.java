@@ -1,5 +1,7 @@
 package io.railguard.experiments;
 
+import io.railguard.core.posterior.FractionalImputation;
+import io.railguard.core.posterior.LambdaPenalty;
 import io.railguard.core.resolution.NaivePoller;
 import io.railguard.core.resolution.ScheduleResolver;
 import io.railguard.core.routing.RoutingPolicy;
@@ -25,12 +27,17 @@ import java.util.stream.IntStream;
 /**
  * The experiment's policies: a routing policy plus a resolver, named {@code <routing>+<resolver>}.
  * {@code all} is every baseline with the schedule resolver, plus Thompson sampling with the naive
- * poller as the reference that ignores NPCI limits.
+ * poller as the reference that ignores NPCI limits. The pending-aware Thompson sampling variants
+ * ({@code ts-pa}, and the {@code ts-lambda} ablation) are named explicitly.
  */
 public final class Policies {
 
+    /** Thompson sampling with fractional imputation of unresolved attempts (DESIGN §8.2). */
+    public static final String TS_PENDING_AWARE = "ts-pa";
+    /** Ablation: Thompson sampling with λ failures per attempt unresolved after τ. */
+    public static final String TS_LAMBDA = "ts-lambda";
     public static final List<String> ROUTING = List.of(StaticPriority.NAME, WeightedRoundRobin.NAME,
-            SlidingWindowSuccessRate.NAME, ThompsonSampling.NAME);
+            SlidingWindowSuccessRate.NAME, ThompsonSampling.NAME, TS_PENDING_AWARE, TS_LAMBDA);
     public static final List<String> RESOLVERS = List.of(ScheduleResolver.NAME, NaivePoller.NAME);
     public static final List<String> ALL = List.of("static+schedule", "wrr+schedule", "swsr+schedule",
             "ts+schedule", "ts+naive");
@@ -149,6 +156,22 @@ public final class Policies {
             case ThompsonSampling.NAME -> new ThompsonSampling(setup.psps(), setup.banks(),
                     ThompsonSampling.Config.defaults(), rngs.stream("router/ts/decision"),
                     rngs.stream("router/ts/explore"), rngs.stream("router/ts/propensity"));
+            case TS_PENDING_AWARE -> {
+                ThompsonSampling.Config ts = ThompsonSampling.Config.defaults();
+                yield new ThompsonSampling(setup.psps(), setup.banks(), ts, TS_PENDING_AWARE,
+                        new FractionalImputation(setup.psps(), setup.banks(), ts.halfLifeMillis(),
+                                FractionalImputation.Config.defaults()),
+                        rngs.stream("router/ts-pa/decision"), rngs.stream("router/ts-pa/explore"),
+                        rngs.stream("router/ts-pa/propensity"));
+            }
+            case TS_LAMBDA -> {
+                ThompsonSampling.Config ts = ThompsonSampling.Config.defaults();
+                yield new ThompsonSampling(setup.psps(), setup.banks(), ts, TS_LAMBDA,
+                        new LambdaPenalty(setup.psps(), setup.banks(), ts.halfLifeMillis(),
+                                LambdaPenalty.Config.defaults()),
+                        rngs.stream("router/ts-lambda/decision"), rngs.stream("router/ts-lambda/explore"),
+                        rngs.stream("router/ts-lambda/propensity"));
+            }
             default -> throw new IllegalArgumentException("unknown routing policy " + name);
         };
     }

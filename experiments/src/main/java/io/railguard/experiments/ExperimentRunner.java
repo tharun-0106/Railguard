@@ -37,14 +37,22 @@ public final class ExperimentRunner {
      * @param set         {@code train} or {@code holdout}
      * @param intents     expected intents per run, or 0 to keep each scenario's value
      * @param scenarioDir directory holding {@code train/} and {@code holdout/}
+     * @param only        scenario names to run, in the set's order; empty for every scenario in the set
      */
     public record Config(String set, List<Policies.Spec> policies, int seeds, long intents, int threads,
-            Path scenarioDir) {
+            Path scenarioDir, List<String> only) {
         public Config {
             policies = List.copyOf(policies);
+            only = List.copyOf(only);
             if (seeds <= 0 || threads <= 0 || intents < 0) {
                 throw new IllegalArgumentException("seeds and threads must be positive, intents non-negative");
             }
+        }
+
+        /** Every scenario in the set. */
+        public Config(String set, List<Policies.Spec> policies, int seeds, long intents, int threads,
+                Path scenarioDir) {
+            this(set, policies, seeds, intents, threads, scenarioDir, List.of());
         }
     }
 
@@ -58,7 +66,8 @@ public final class ExperimentRunner {
     private ExperimentRunner() {}
 
     public static Outcome run(Config config, PrintStream progress) {
-        List<Scenario> scenarios = load(config.scenarioDir().resolve(config.set()), config.intents());
+        List<Scenario> scenarios = select(load(config.scenarioDir().resolve(config.set()), config.intents()),
+                config.only());
         List<Task> tasks = new ArrayList<>();
         for (int s = 0; s < scenarios.size(); s++) {
             for (int p = 0; p < config.policies().size(); p++) {
@@ -124,6 +133,20 @@ public final class ExperimentRunner {
             failure = where + ":\n" + audit.render();
         }
         return new Done(RunSummary.of(set, scenario, spec, seed, result, routers.getFirst()), failure);
+    }
+
+    /** The scenarios named in {@code only} (all when empty), in their original order; unknown names fail. */
+    static List<Scenario> select(List<Scenario> scenarios, List<String> only) {
+        if (only.isEmpty()) {
+            return scenarios;
+        }
+        List<String> known = scenarios.stream().map(Scenario::name).toList();
+        for (String name : only) {
+            if (!known.contains(name)) {
+                throw new IllegalArgumentException("unknown scenario " + name + "; known: " + known);
+            }
+        }
+        return scenarios.stream().filter(s -> only.contains(s.name())).toList();
     }
 
     /** Every {@code *.yaml} in the directory, sorted by file name. */

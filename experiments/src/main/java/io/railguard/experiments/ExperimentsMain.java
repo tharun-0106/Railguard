@@ -3,6 +3,8 @@ package io.railguard.experiments;
 import java.io.PrintStream;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 
@@ -10,23 +12,28 @@ import java.util.Locale;
  * Entry point of the experiments jar ({@code scripts/experiments.cmd} / {@code .sh}): runs seeds ×
  * scenarios × policies on one scenario set and writes the results.
  *
- * <p>Outputs, under {@code --out} (default {@code docs}): {@code results/baselines-<set>-runs.csv},
- * {@code results/baselines-<set>-summary.csv}, {@code charts/baselines-<set>-<scenario>.png} and the
- * generated section of {@code RESULTS.md}. Exit code 0 when every run is clean, 1 when an invariant
+ * <p>Outputs, under {@code --out} (default {@code docs}), named by {@code --report} (default
+ * {@code baselines}): {@code results/<report>-<set>-runs.csv}, {@code results/<report>-<set>-summary.csv},
+ * {@code charts/<report>-<set>-<scenario>.png} and the generated section of {@code RESULTS.md}. Exit code 0 when every run is clean, 1 when an invariant
  * was broken (nothing is written), 2 on bad arguments.
  */
 public final class ExperimentsMain {
 
     static final String USAGE = """
             usage: experiments [--set train|holdout] [--policies all|<routing>+<resolver>,...] [--seeds N]
-                               [--intents N] [--threads N] [--scenarios <dir>] [--out <dir>] [--help]
-              routing: static, wrr, swsr, ts; resolver: schedule, naive (bypasses NPCI limits)
+                               [--only <scenario>,...] [--report <name>] [--intents N] [--threads N]
+                               [--scenarios <dir>] [--out <dir>] [--help]
+              routing: static, wrr, swsr, ts, ts-pa (pending-aware), ts-lambda (λ-penalty ablation)
+              resolver: schedule, naive (bypasses NPCI limits)
+              --only runs just the named scenarios of the set; --report names the outputs (default baselines)
               --intents overrides each scenario's expected intents (quick runs); --tune is not available yet
             """;
 
-    /** Parsed command line; {@code intents} 0 keeps each scenario's value. */
+    /** Parsed command line; {@code intents} 0 keeps each scenario's value; {@code only} empty runs every scenario. */
     record Options(String set, String policies, int seeds, long intents, int threads, Path scenarios, Path out,
-            boolean help) {}
+            List<String> only, String report, boolean help) {}
+
+    static final String DEFAULT_REPORT = "baselines";
 
     private ExperimentsMain() {}
 
@@ -51,7 +58,7 @@ public final class ExperimentsMain {
             return 0;
         }
         ExperimentRunner.Config config = new ExperimentRunner.Config(options.set(), policies, options.seeds(),
-                options.intents(), options.threads(), options.scenarios());
+                options.intents(), options.threads(), options.scenarios(), options.only());
         out.printf(Locale.ROOT, "experiments: set %s, policies %s, seeds 1..%d, %s, %d threads%n", options.set(),
                 policies.stream().map(Policies.Spec::name).toList(), options.seeds(),
                 options.intents() > 0 ? options.intents() + " intents per run" : "scenario intents", options.threads());
@@ -70,14 +77,15 @@ public final class ExperimentsMain {
             return 1;
         }
 
-        String label = "baselines-" + options.set();
+        String label = options.report() + "-" + options.set();
         Path out1 = options.out();
         ResultsWriter.write(out1.resolve("results").resolve(label + "-runs.csv"), ResultsWriter.runsCsv(outcome.runs()));
         ResultsWriter.write(out1.resolve("results").resolve(label + "-summary.csv"),
                 ResultsWriter.summaryCsv(outcome.scenarios(), policies, outcome.runs()));
         Charts.write(out1.resolve("charts"), label, options.set(), outcome.scenarios(), policies, outcome.runs());
-        String section = ResultsWriter.markdown(label, command(options), options.set(), outcome.scenarios(), policies,
-                outcome.runs(), options.seeds(), "charts");
+        String section = ResultsWriter.markdown(label, ResultsWriter.title(options.report(), options.set()),
+                command(options), options.set(), outcome.scenarios(), policies, outcome.runs(), options.seeds(),
+                "charts");
         Path results = out1.resolve("RESULTS.md");
         ResultsWriter.write(results, ResultsWriter.replaceSection(ResultsWriter.read(results), label, section));
 
@@ -93,6 +101,12 @@ public final class ExperimentsMain {
     static String command(Options o) {
         StringBuilder b = new StringBuilder("scripts\\experiments.cmd --set ").append(o.set()).append(" --policies ")
                 .append(o.policies()).append(" --seeds ").append(o.seeds());
+        if (!o.only().isEmpty()) {
+            b.append(" --only ").append(String.join(",", o.only()));
+        }
+        if (!o.report().equals(DEFAULT_REPORT)) {
+            b.append(" --report ").append(o.report());
+        }
         if (o.intents() > 0) {
             b.append(" --intents ").append(o.intents());
         }
@@ -107,6 +121,8 @@ public final class ExperimentsMain {
         int threads = Runtime.getRuntime().availableProcessors();
         Path scenarios = Path.of("scenarios");
         Path out = Path.of("docs");
+        List<String> only = List.of();
+        String report = DEFAULT_REPORT;
         boolean help = false;
         List<String> rest = new ArrayList<>(args);
         while (!rest.isEmpty()) {
@@ -124,13 +140,27 @@ public final class ExperimentsMain {
                 case "--threads" -> threads = (int) number(flag, value(flag, rest), 1, 1_024);
                 case "--scenarios" -> scenarios = Path.of(value(flag, rest));
                 case "--out" -> out = Path.of(value(flag, rest));
+                case "--only" -> {
+                    only = List.copyOf(new LinkedHashSet<>(Arrays.stream(value(flag, rest).split(","))
+                            .map(String::trim).filter(n -> !n.isEmpty()).toList()));
+                    if (only.isEmpty()) {
+                        throw new IllegalArgumentException("--only needs at least one scenario name");
+                    }
+                }
+                case "--report" -> {
+                    report = value(flag, rest);
+                    if (!report.matches("[a-z0-9]+(-[a-z0-9]+)*")) {
+                        throw new IllegalArgumentException("--report must be lower-case words joined by '-', was "
+                                + report);
+                    }
+                }
                 case "--tune" -> throw new IllegalArgumentException(
                         "--tune: nothing to tune yet (thresholds arrive with the outage detector)");
                 case "--help", "-h" -> help = true;
                 default -> throw new IllegalArgumentException("unknown argument " + flag);
             }
         }
-        return new Options(set, policies, seeds, intents, threads, scenarios, out, help);
+        return new Options(set, policies, seeds, intents, threads, scenarios, out, only, report, help);
     }
 
     private static long number(String flag, String raw, long min, long max) {

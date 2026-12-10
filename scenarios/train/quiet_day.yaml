@@ -1,0 +1,6 @@
+# Train: an incident-free day, for the outage detector's false-alarm rate. Same world as the baseline.
+# The world (PSPs, banks, rates, limits) comes from the baseline; there are no incidents.
+base: ../baseline.yaml
+name: quiet_day
+description: "No incidents: an ordinary weekday, for measuring false alarms."
+incidents: []

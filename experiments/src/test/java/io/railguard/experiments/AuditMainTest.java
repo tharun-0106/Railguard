@@ -59,9 +59,9 @@ class AuditMainTest {
         String text = out.toString(StandardCharsets.UTF_8);
 
         assertThat(code).as(text).isZero();
-        assertThat(text.lines().filter(l -> l.endsWith(" PASS"))).hasSize(17);
+        assertThat(text.lines().filter(l -> l.endsWith(" PASS"))).hasSize(19);
         assertThat(text).contains("baseline baseline", "train    pending_surge", "holdout  upi_2025_03_replay",
-                "upi-network-disruption", "PASS: 17 runs");
+                "upi-network-disruption", "holdout  quiet_day", "PASS: 19 runs");
     }
 
     @Test

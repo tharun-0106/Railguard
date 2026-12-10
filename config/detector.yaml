@@ -1,0 +1,14 @@
+# Frozen outage-detector configuration (DESIGN §8.5). Written by
+# `scripts\experiments.cmd --set train --tune`; do not edit by hand. Every other run reads it.
+# Only shift and alarmThreshold were tuned (on scenarios/train); the rest was fixed before any run.
+tunedOn: "scenarios/train, ts+schedule, seeds 1-20, 200000 intents"
+shift: 0.02
+alarmThreshold: 12
+downThreshold: 24
+recoveryThreshold: 3
+cooldownMillis: 300000
+referenceHalfLifeMillis: 3600000
+priorRate: 0.01
+priorWeight: 50
+minRate: 0.002
+probeShare: 0.05

@@ -35,6 +35,14 @@ public final class ResultsWriter {
             new Metric("resolved_10min_pct", "Resolved ≤ 10 min %", r -> 100 * r.resolvedWithin10MinShare(), "%.1f"),
             new Metric("npci_violations", "NPCI violations", r -> r.npciViolations(), "%.0f"));
 
+    /** Outage-detection metrics (DESIGN §8.5), from each run's detector; see {@link Detection}. */
+    static final List<Metric> DETECTION_METRICS = List.of(
+            new Metric("detected_pct", "Detected %", r -> r.detection().detectedPercent(), "%.1f"),
+            new Metric("detection_delay_min", "Detection delay (min)", r -> r.detection().delayMinutes(), "%.1f"),
+            new Metric("recovery_min", "Recovery (min)", r -> r.detection().recoveryMinutes(), "%.1f"),
+            new Metric("false_alarms_per_day", "False alarms / day", r -> r.detection().falseAlarmsPerDay(),
+                    "%.2f"));
+
     private ResultsWriter() {}
 
     /** One row per run. */
@@ -42,7 +50,8 @@ public final class ResultsWriter {
         StringBuilder b = new StringBuilder("set,scenario,policy,seed,bypasses_limits,intents,successes,"
                 + "incident_intents,incident_successes,gmv_paise,status_checks,indeterminate,peak_calls_per_second,"
                 + "status_api_refused,ttr_eligible,ttr_p50_ms,ttr_p90_ms,resolved_within_10min,npci_violations,"
-                + "other_violations,gate_deferrals,results_sha256\n");
+                + "other_violations,gate_deferrals,detectable_incidents,detected_incidents,detection_delay_sum_ms,"
+                + "recovery_sum_ms,false_alarms,results_sha256\n");
         for (RunSummary r : runs) {
             b.append(String.join(",", r.set(), r.scenario(), r.policy(), Long.toString(r.seed()),
                     Boolean.toString(r.bypassesLimits()), Long.toString(r.intents()), Long.toString(r.successes()),
@@ -51,7 +60,10 @@ public final class ResultsWriter {
                     Integer.toString(r.peakCallsPerSecond()), Long.toString(r.statusApiRefused()),
                     Long.toString(r.ttrEligible()), Long.toString(r.ttrP50Ms()), Long.toString(r.ttrP90Ms()),
                     Long.toString(r.resolvedWithin10Min()), Long.toString(r.npciViolations()),
-                    Long.toString(r.otherViolations()), Long.toString(r.gateDeferrals()), r.resultsSha256()))
+                    Long.toString(r.otherViolations()), Long.toString(r.gateDeferrals()),
+                    Integer.toString(r.detection().detectable()), Integer.toString(r.detection().detected()),
+                    Long.toString(r.detection().delaySumMs()), Long.toString(r.detection().recoverySumMs()),
+                    Integer.toString(r.detection().falseAlarms()), r.resultsSha256()))
                     .append('\n');
         }
         return b.toString();
@@ -63,7 +75,7 @@ public final class ResultsWriter {
         for (Scenario s : scenarios) {
             for (Policies.Spec p : policies) {
                 List<RunSummary> cell = cell(runs, s.name(), p.name());
-                for (Metric m : METRICS) {
+                for (Metric m : allMetrics()) {
                     Bootstrap.Ci ci = ci(cell, s.name(), p.name(), m);
                     b.append(String.format(Locale.ROOT, "%s,%s,%s,%s,%s,%s,%s,%d%n", cell.getFirst().set(), s.name(),
                             p.name(), m.name(), num(ci.mean()), num(ci.low()), num(ci.high()), ci.n()));
@@ -73,11 +85,18 @@ public final class ResultsWriter {
         return b.toString();
     }
 
+    static List<Metric> allMetrics() {
+        List<Metric> all = new ArrayList<>(METRICS);
+        all.addAll(DETECTION_METRICS);
+        return all;
+    }
+
     /** Section heading for a report name, e.g. "Baselines on holdout scenarios". */
     static String title(String report, String set) {
         String what = switch (report) {
             case "baselines" -> "Baselines";
             case "pending-aware" -> "Pending-aware posterior";
+            case "detection" -> "Outage detection and elimination";
             default -> Character.toUpperCase(report.charAt(0)) + report.substring(1).replace('-', ' ');
         };
         return what + " on " + set + " scenarios";
@@ -85,7 +104,8 @@ public final class ResultsWriter {
 
     /** The generated markdown section, markers included. */
     static String markdown(String label, String title, String command, String set, List<Scenario> scenarios,
-            List<Policies.Spec> policies, List<RunSummary> runs, int seeds, String chartDir) {
+            List<Policies.Spec> policies, List<RunSummary> runs, int seeds, String chartDir,
+            DetectorSettings detector) {
         StringBuilder b = new StringBuilder();
         b.append("<!-- BEGIN GENERATED ").append(label).append(" -->\n");
         b.append("## ").append(title).append("\n\n");
@@ -110,10 +130,32 @@ public final class ResultsWriter {
                 calls / attempts that answered pending or timed out. **Peak calls/s** = the most status calls one \
                 bank received in one second. **Resolution** = time from attempt creation until the router learned \
                 the final outcome, for indeterminate attempts created ≥ 2 h before the run stopped; 120 min means \
-                "not resolved within 2 h". **NPCI violations** = auditor R4 + R5 counts per run. Outage detection \
-                is not implemented yet (n/a).
+                "not resolved within 2 h". **NPCI violations** = auditor R4 + R5 counts per run.
 
                 """);
+        b.append(String.format(Locale.ROOT, """
+                Outage detection (DESIGN §8.5): every run has a CUSUM detector per PSP and per (PSP, payer bank) \
+                on the technical-failure signal (technical declines and timeouts count as failures, successes \
+                as not, pending attempts when resolved), with the frozen configuration from \
+                `config/detector.yaml` (%s; thresholds tuned on train scenarios only). It routes only in `-elim` \
+                policies and watches as a shadow everywhere else. **Detected** = detectable incidents (those that \
+                change failures) with a target key (the incident's (PSP, bank) paths, and its PSPs when it covers \
+                every bank) unhealthy before the incident ends. **Detection delay** = incident start to the first \
+                unhealthy target key, over detected incidents. **Recovery** = incident end until every target key \
+                is healthy again. **False alarms / day** = keys turning unhealthy outside every incident targeting \
+                them (plus 30 min after its end), per simulated day; on `quiet_day` every alarm is false.
+
+                """, detector.describe()));
+        if (policies.stream().anyMatch(Policies.Spec::eliminates)) {
+            b.append(String.format(Locale.ROOT, """
+                    Elimination (`-elim`): a PSP's health for a payment is the worse of its PSP and (PSP, payer bank) \
+                    states. The wrapped policy routes among healthy PSPs only; each DEGRADED PSP, and each DOWN PSP \
+                    after its cool-down, is probed with probability ρ = %s per attempt; a DOWN PSP in its cool-down \
+                    gets nothing; if no PSP is healthy the wrapped policy routes among the rest. Propensities stay \
+                    exact.
+
+                    """, DetectorSettings.num(detector.probeShare())));
+        }
         if (policies.stream().anyMatch(p -> p.routing().equals(Policies.TS_PENDING_AWARE)
                 || p.routing().equals(Policies.TS_LAMBDA))) {
             b.append("""
@@ -123,12 +165,17 @@ public final class ResultsWriter {
         }
 
         b.append("### All scenarios pooled\n\n");
-        b.append("Per seed, the plain average over scenarios; CI over seeds.\n\n");
-        b.append("| Policy | Success % | Incident-window success % | NPCI violations |\n| --- | ---: | ---: | ---: |\n");
+        b.append("Per seed, the plain average over scenarios; CI over seeds. Detection is pooled over incidents "
+                + "(detected %, delay) and simulated days (false alarms) of all scenarios.\n\n");
+        b.append("| Policy | Success % | Incident-window success % | NPCI violations | Detected % | "
+                + "Detection delay (min) | False alarms / day |\n| --- | ---: | ---: | ---: | ---: | ---: | ---: |\n");
         for (Policies.Spec p : policies) {
             double[] success = new double[seeds];
             double[] incident = new double[seeds];
             double[] npci = new double[seeds];
+            double[] detected = new double[seeds];
+            double[] delay = new double[seeds];
+            double[] falseAlarms = new double[seeds];
             for (int seed = 1; seed <= seeds; seed++) {
                 int k = 0;
                 int ki = 0;
@@ -148,6 +195,7 @@ public final class ResultsWriter {
                 success[seed - 1] /= k;
                 npci[seed - 1] /= k;
                 incident[seed - 1] = ki == 0 ? Double.NaN : incident[seed - 1] / ki;
+                pooledDetection(scenarios, runs, p, seed, detected, delay, falseAlarms);
             }
             b.append("| ").append(policyLabel(p)).append(" | ")
                     .append(cellText(Bootstrap.meanCi(success, "pooled|" + p.name() + "|success"), "%.2f"))
@@ -155,6 +203,12 @@ public final class ResultsWriter {
                     .append(cellText(Bootstrap.meanCi(incident, "pooled|" + p.name() + "|incident"), "%.2f"))
                     .append(" | ")
                     .append(cellText(Bootstrap.meanCi(npci, "pooled|" + p.name() + "|npci"), "%.0f"))
+                    .append(" | ")
+                    .append(cellText(Bootstrap.meanCi(detected, "pooled|" + p.name() + "|detected"), "%.1f"))
+                    .append(" | ")
+                    .append(cellText(Bootstrap.meanCi(delay, "pooled|" + p.name() + "|delay"), "%.1f"))
+                    .append(" | ")
+                    .append(cellText(Bootstrap.meanCi(falseAlarms, "pooled|" + p.name() + "|false-alarms"), "%.2f"))
                     .append(" |\n");
         }
         b.append('\n');
@@ -164,23 +218,59 @@ public final class ResultsWriter {
             b.append(s.description()).append("\n\n");
             b.append("| Policy |");
             METRICS.forEach(m -> b.append(' ').append(m.header()).append(" |"));
-            b.append(" Detection |\n| --- |");
+            b.append("\n| --- |");
             METRICS.forEach(m -> b.append(" ---: |"));
-            b.append(" :---: |\n");
-            for (Policies.Spec p : policies) {
-                List<RunSummary> cell = cell(runs, s.name(), p.name());
-                b.append("| ").append(policyLabel(p)).append(" |");
-                for (Metric m : METRICS) {
-                    b.append(' ').append(cellText(ci(cell, s.name(), p.name(), m), m.format())).append(" |");
-                }
-                b.append(" n/a |\n");
-            }
             b.append('\n');
+            table(b, s, policies, runs, METRICS);
+            b.append("| Policy (outage detection) |");
+            DETECTION_METRICS.forEach(m -> b.append(' ').append(m.header()).append(" |"));
+            b.append("\n| --- |");
+            DETECTION_METRICS.forEach(m -> b.append(" ---: |"));
+            b.append('\n');
+            table(b, s, policies, runs, DETECTION_METRICS);
             b.append("![Success rate over time, ").append(s.name()).append("](").append(chartDir).append('/')
                     .append(Charts.fileName(label, s.name())).append(")\n\n");
         }
         b.append("<!-- END GENERATED ").append(label).append(" -->\n");
         return b.toString();
+    }
+
+    private static void table(StringBuilder b, Scenario s, List<Policies.Spec> policies, List<RunSummary> runs,
+            List<Metric> metrics) {
+        for (Policies.Spec p : policies) {
+            List<RunSummary> cell = cell(runs, s.name(), p.name());
+            b.append("| ").append(policyLabel(p)).append(" |");
+            for (Metric m : metrics) {
+                b.append(' ').append(cellText(ci(cell, s.name(), p.name(), m), m.format())).append(" |");
+            }
+            b.append('\n');
+        }
+        b.append('\n');
+    }
+
+    /** Detection of one policy and seed, pooled over the scenarios' incidents and days. */
+    private static void pooledDetection(List<Scenario> scenarios, List<RunSummary> runs, Policies.Spec p, int seed,
+            double[] detected, double[] delay, double[] falseAlarms) {
+        long detectable = 0;
+        long found = 0;
+        long delaySum = 0;
+        long alarms = 0;
+        double days = 0;
+        for (Scenario s : scenarios) {
+            for (RunSummary r : cell(runs, s.name(), p.name())) {
+                if (r.seed() == seed) {
+                    Detection d = r.detection();
+                    detectable += d.detectable();
+                    found += d.detected();
+                    delaySum += d.delaySumMs();
+                    alarms += d.falseAlarms();
+                    days += d.days();
+                }
+            }
+        }
+        detected[seed - 1] = detectable == 0 ? Double.NaN : 100.0 * found / detectable;
+        delay[seed - 1] = found == 0 ? Double.NaN : delaySum / 60_000.0 / found;
+        falseAlarms[seed - 1] = days == 0 ? Double.NaN : alarms / days;
     }
 
     /**

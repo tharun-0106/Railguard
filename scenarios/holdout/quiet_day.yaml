@@ -1,0 +1,14 @@
+# Holdout: an incident-free day, for the outage detector's false-alarm rate. Same PSPs, banks, rates
+# and limits as the baseline, but a different day with a weekend-like traffic shape (later morning,
+# heavier evening), so holdout runs are not train runs shifted in time.
+# The world comes from the baseline; only the date and the arrival shape differ, and there are no incidents.
+base: ../baseline.yaml
+name: quiet_day
+description: "No incidents: a weekend-shaped day (later morning, heavier evening), for measuring false alarms."
+start: "2025-11-15T00:00:00+05:30"
+arrivals:
+  # Relative arrival rate per local hour 00..23.
+  hourlyShape: [0.45, 0.30, 0.18, 0.10, 0.07, 0.07, 0.12, 0.25, 0.45, 0.70, 0.95, 1.10,
+                1.20, 1.20, 1.10, 1.05, 1.10, 1.25, 1.40, 1.50, 1.50, 1.35, 1.05, 0.75]
+  peakMultiplier: 1.15
+incidents: []

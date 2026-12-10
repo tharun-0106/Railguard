@@ -15,8 +15,12 @@ import org.junit.jupiter.api.Test;
 class ScenarioFilesTest {
 
     static final Path ROOT = Path.of("..", "scenarios");
-    static final List<String> NAMES = List.of("bank_degradation", "flapping", "peak_rush", "pending_surge",
+    static final List<String> INCIDENT_NAMES = List.of("bank_degradation", "flapping", "peak_rush", "pending_surge",
             "psp_latency_spike", "psp_partial_outage", "slow_drift", "upi_2025_03_replay");
+    /** The incident-free day, for the outage detector's false-alarm rate. */
+    static final String QUIET = "quiet_day";
+    static final List<String> NAMES = List.of("bank_degradation", "flapping", "peak_rush", "pending_surge",
+            "psp_latency_spike", "psp_partial_outage", QUIET, "slow_drift", "upi_2025_03_replay");
 
     static Map<String, Scenario> load(String set) throws IOException {
         Map<String, Scenario> byName = new TreeMap<>();
@@ -31,7 +35,7 @@ class ScenarioFilesTest {
     }
 
     @Test
-    void bothSetsHoldTheEightScenariosOfTheDesign() throws IOException {
+    void bothSetsHoldTheEightIncidentScenariosOfTheDesignAndAQuietDay() throws IOException {
         assertThat(load("train").keySet()).containsExactlyElementsOf(NAMES);
         assertThat(load("holdout").keySet()).containsExactlyElementsOf(NAMES);
     }
@@ -41,7 +45,11 @@ class ScenarioFilesTest {
         Scenario baseline = TestScenarios.baseline();
         for (String set : List.of("train", "holdout")) {
             for (Scenario s : load(set).values()) {
-                assertThat(s.incidents()).as(set + "/" + s.name()).isNotEmpty();
+                if (s.name().equals(QUIET)) {
+                    assertThat(s.incidents()).as(set + "/" + s.name()).isEmpty();
+                } else {
+                    assertThat(s.incidents()).as(set + "/" + s.name()).isNotEmpty();
+                }
                 assertThat(s.psps()).isEqualTo(baseline.psps());
                 assertThat(s.banks()).isEqualTo(baseline.banks());
                 assertThat(s.statusCheckLimits()).isEqualTo(baseline.statusCheckLimits());
@@ -54,7 +62,9 @@ class ScenarioFilesTest {
     void trainAndHoldoutDifferInEveryScenario() throws IOException {
         Map<String, Scenario> train = load("train");
         Map<String, Scenario> holdout = load("holdout");
-        for (String name : NAMES) {
+        assertThat(train.get(QUIET).arrivals()).isNotEqualTo(holdout.get(QUIET).arrivals());
+        assertThat(train.get(QUIET).startTime()).isNotEqualTo(holdout.get(QUIET).startTime());
+        for (String name : INCIDENT_NAMES) {
             List<Incident> a = train.get(name).incidents();
             List<Incident> b = holdout.get(name).incidents();
             assertThat(a.getFirst().at()).as(name + " timing").isNotEqualTo(b.getFirst().at());

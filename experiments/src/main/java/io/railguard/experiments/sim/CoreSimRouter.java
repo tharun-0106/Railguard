@@ -1,5 +1,6 @@
 package io.railguard.experiments.sim;
 
+import io.railguard.core.health.HealthDetector;
 import io.railguard.core.payment.PaymentContext;
 import io.railguard.core.resolution.PendingAttempt;
 import io.railguard.core.resolution.PendingResolver;
@@ -14,6 +15,7 @@ import io.railguard.sim.world.RouterActions;
 import io.railguard.sim.world.SimRouter;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -25,7 +27,9 @@ import java.util.Set;
  *
  * <p>It delivers each attempt's first final outcome to the policy and the resolver exactly once
  * (a webhook arriving after a status check already resolved the attempt is ignored). It does not
- * cascade: one attempt per intent. Not thread-safe; one per run.
+ * cascade: one attempt per intent. Shadow outage detectors, if any, receive exactly what the policy
+ * receives, after it; they only watch (detection metrics, threshold tuning) and never affect routing.
+ * Not thread-safe; one per run.
  */
 public final class CoreSimRouter implements SimRouter, Scheduler, StatusApiClient {
 
@@ -45,6 +49,7 @@ public final class CoreSimRouter implements SimRouter, Scheduler, StatusApiClien
 
     private final RoutingPolicy policy;
     private final Resolution resolution;
+    private final List<HealthDetector> shadows;
     private RouterActions actions;
     // When each intent's attempt was routed, until its response arrives. Lookup only.
     private final Map<Long, Long> routedAt = new HashMap<>();
@@ -52,7 +57,13 @@ public final class CoreSimRouter implements SimRouter, Scheduler, StatusApiClien
     private final Set<Long> open = new HashSet<>();
 
     public CoreSimRouter(RoutingPolicy policy, ResolutionFactory resolution) {
+        this(policy, resolution, List.of());
+    }
+
+    /** @param shadows detectors fed every observation the policy gets; they do not route */
+    public CoreSimRouter(RoutingPolicy policy, ResolutionFactory resolution, List<HealthDetector> shadows) {
         this.policy = Objects.requireNonNull(policy, "policy");
+        this.shadows = List.copyOf(shadows);
         this.resolution = Objects.requireNonNull(resolution.create(this, this), "resolution");
     }
 
@@ -87,7 +98,7 @@ public final class CoreSimRouter implements SimRouter, Scheduler, StatusApiClien
             if (created == null) {
                 throw new IllegalStateException("response for an attempt this router never routed: " + o.attemptId());
             }
-            policy.observe(seen);
+            deliver(seen);
             if (!o.outcome().isFinal()) {
                 open.add(o.attemptId());
                 resolution.resolver().onIndeterminate(
@@ -97,8 +108,15 @@ public final class CoreSimRouter implements SimRouter, Scheduler, StatusApiClien
             return;
         }
         if (o.outcome().isFinal() && open.remove(o.attemptId())) {
-            policy.observe(seen);
+            deliver(seen);
             resolution.resolver().onResolved(o.attemptId(), o.timeMillis());
+        }
+    }
+
+    private void deliver(ObservedOutcome seen) {
+        policy.observe(seen);
+        for (HealthDetector d : shadows) {
+            d.observe(seen);
         }
     }
 

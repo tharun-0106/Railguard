@@ -76,7 +76,7 @@ Single-threaded discrete-event simulator: priority queue of timestamped events, 
 
 **Calibration** (document sources in RESULTS.md): technical declines mostly under 1% per bank with one or two weaker banks; business declines around 5% or under; pending low single-digit %; incident success rates in the March 2025 replay around 50–60% for about an hour (approximation from public reporting).
 
-**Scenarios** (YAML): `psp_partial_outage`, `psp_latency_spike`, `bank_degradation` (routing can't fix it; resolver must not storm it), `flapping`, `slow_drift`, `peak_rush`, `pending_surge` (a PSP's attempts go pending instead of failing — the case where pending-aware methods should matter most), `upi_2025_03_replay`. `scenarios/train/` and `scenarios/holdout/` differ in magnitudes, durations, affected PSPs/banks and timing.
+**Scenarios** (YAML): `psp_partial_outage`, `psp_latency_spike`, `bank_degradation` (routing can't fix it; resolver must not storm it), `flapping`, `slow_drift`, `peak_rush`, `pending_surge` (a PSP's attempts go pending instead of failing — the case where pending-aware methods should matter most), `upi_2025_03_replay`. `scenarios/train/` and `scenarios/holdout/` differ in magnitudes, durations, affected PSPs/banks and timing. Each set also has `quiet_day`, an incident-free day for the outage detector's false-alarm rate; the holdout one is a different day with a different (weekend-like) arrival shape, since the RNG depends only on the seed and a date change alone would replay the train day.
 
 ## 7. NPCI limits and the status-check gate
 
@@ -136,6 +136,14 @@ Greedy: pick top-scoring payments up to each bank's available tokens. Results fe
 ### 8.5 Outage detection
 
 One-sided CUSUM per (PSP, bank) and per PSP on the technical-failure indicator, reference rate from a slow EWMA. Inputs include outcomes learned from status checks. Health: `HEALTHY` → `DEGRADED` (h₁) → `DOWN` (h₂). Recovery needs probe successes over a cool-down (hysteresis). `DOWN` PSPs are excluded; `DEGRADED` capped at a probe share.
+
+Implementation choices (approved before any run):
+- **Signal.** Per attempt one indicator: 1 for a technical decline or a timeout response (counted when it happens; its later resolution is ignored), 0 for a success; a pending attempt counts when its final outcome is observed (webhook or status check). Business declines and pending responses carry no signal.
+- **CUSUM.** Bernoulli log-likelihood-ratio CUSUM of p₁ = p₀ + δ against p₀, where p₀ is the key's time-decayed failure rate (60-min half-life, prior 1% worth 50 observations, floor 0.2%), learned only while the key is `HEALTHY`. S ≥ h₁ ⇒ `DEGRADED`, S ≥ h₂ = 2·h₁ ⇒ `DOWN`.
+- **Recovery.** While unhealthy, a reverse CUSUM accumulates evidence for p₀ over p₁; the key returns to `HEALTHY` when it reaches h_r = 3 and the key has spent at least the 5-min cool-down in its state.
+- **Elimination** (wrapper for any policy, `-elim`). A PSP's health for a payment is the worse of its PSP and (PSP, payer bank) states. The wrapped policy routes among healthy PSPs only (every policy supports a restricted eligible set). Each `DEGRADED` PSP, and each `DOWN` PSP after its cool-down, is probed with probability ρ = 0.05 per attempt; a `DOWN` PSP in its cool-down gets nothing. If no PSP is healthy, the wrapped policy routes among the probeable PSPs, else among all. Propensities stay exact: ρ for a probe, (1 − ρ·#probed) × the wrapped policy's restricted propensity otherwise.
+- **Tuning.** Only δ and h₁ are tuned, on `scenarios/train` only (`--set train --tune`): `ts+schedule` with a grid of shadow detectors (δ ∈ {0.02, 0.05, 0.10, 0.20}, h₁ ∈ {2, 3, 4, 6, 8, 12, 16, 24, 32}), 20 seeds, 200k intents. Rule: lowest mean detection delay (a miss counts as the incident's length) among configurations with ≤ 1 false alarm per simulated day; ties to fewer false alarms. The choice is frozen in `config/detector.yaml`, which every other run reads.
+- **Metrics.** Detectable incident = one that changes failures (tech-decline, timeout, pending or pending-success effects). Target keys = its (PSP, bank) paths, plus its PSPs if it covers every bank. Detection delay = start to first unhealthy target key; recovery = end until all target keys are healthy (censored at run end); false alarm = a key turning unhealthy outside every incident targeting it (+30 min grace), per simulated day. Every run carries a detector: the active one in `-elim` policies, a non-routing shadow otherwise.
 
 ### 8.6 Cascade
 

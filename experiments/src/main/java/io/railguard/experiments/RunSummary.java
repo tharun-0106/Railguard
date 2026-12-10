@@ -1,7 +1,6 @@
 package io.railguard.experiments;
 
 import io.railguard.core.status.StatusCheckGate;
-import io.railguard.experiments.sim.CoreSimRouter;
 import io.railguard.sim.audit.AuditReport;
 import io.railguard.sim.audit.Invariant;
 import io.railguard.sim.metrics.RunMetrics;
@@ -24,7 +23,9 @@ import java.util.Arrays;
  *       (webhook or status check), for indeterminate attempts created at least {@link #TTR_HORIZON_MS}
  *       before the run stopped; an attempt still unresolved at the horizon counts as "beyond the horizon",
  *       and a quantile that lands there is reported as the horizon;</li>
- *   <li><b>NPCI violations</b>: auditor R4 + R5 counts (only a limit-bypassing policy may have any).</li>
+ *   <li><b>NPCI violations</b>: auditor R4 + R5 counts (only a limit-bypassing policy may have any);</li>
+ *   <li><b>detection</b>: the run's outage detector (the elimination wrapper's, or a shadow one that only
+ *       watches) judged against the incidents, see {@link Detection}.</li>
  * </ul>
  */
 public record RunSummary(
@@ -33,7 +34,7 @@ public record RunSummary(
         long statusChecks, long indeterminate, int peakCallsPerSecond, long statusApiRefused,
         long ttrEligible, long ttrP50Ms, long ttrP90Ms, long resolvedWithin10Min,
         long npciViolations, long otherViolations, long gateDeferrals, String resultsSha256,
-        long[] bucketIntents, long[] bucketSuccesses) {
+        long[] bucketIntents, long[] bucketSuccesses, Detection detection) {
 
     /** Time-to-resolution horizon: 2 hours (the NPCI per-attempt check window). */
     public static final long TTR_HORIZON_MS = 7_200_000;
@@ -60,8 +61,9 @@ public record RunSummary(
         return ttrEligible == 0 ? Double.NaN : (double) resolvedWithin10Min / ttrEligible;
     }
 
+    /** {@code run}'s first detector is the one reported. */
     public static RunSummary of(String set, Scenario scenario, Policies.Spec spec, long seed, SimulationResult result,
-            CoreSimRouter router) {
+            Policies.Instruments run) {
         RunMetrics m = result.metrics();
         boolean[] affected = affectedCells(scenario, m);
         boolean[] targeted = targetedSegments(scenario, m);
@@ -129,7 +131,7 @@ public record RunSummary(
                 other += audit.count(inv);
             }
         }
-        StatusCheckGate gate = router.gate();
+        StatusCheckGate gate = run.router().gate();
         long deferrals = 0;
         for (StatusCheckGate.Rule rule : StatusCheckGate.Rule.values()) {
             deferrals += gate.deferred(rule);
@@ -137,7 +139,8 @@ public record RunSummary(
         return new RunSummary(set, scenario.name(), spec.name(), seed, spec.bypassesLimits(), intents, successes,
                 incidentIntents, incidentSuccesses, gmv, m.statusChecks(), m.indeterminateAttempts(), peak, refused,
                 eligible, quantile(sorted, 0.5), quantile(sorted, 0.9), within10, npci, other, deferrals,
-                result.resultsSha256(), bucketIntents, bucketSuccesses);
+                result.resultsSha256(), bucketIntents, bucketSuccesses,
+                Detection.of(scenario, run.health().getFirst(), m.startMillis(), m.cutoffMillis()));
     }
 
     /** The q-quantile (nearest rank) in ms, capped at the horizon; 0 if there are no values. */

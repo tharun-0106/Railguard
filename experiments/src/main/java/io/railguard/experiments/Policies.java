@@ -1,9 +1,13 @@
 package io.railguard.experiments;
 
+import io.railguard.core.health.CusumDetector;
+import io.railguard.core.health.HealthDetector;
+import io.railguard.core.health.HealthTransition;
 import io.railguard.core.posterior.FractionalImputation;
 import io.railguard.core.posterior.LambdaPenalty;
 import io.railguard.core.resolution.NaivePoller;
 import io.railguard.core.resolution.ScheduleResolver;
+import io.railguard.core.routing.EliminatingPolicy;
 import io.railguard.core.routing.RoutingPolicy;
 import io.railguard.core.routing.SlidingWindowSuccessRate;
 import io.railguard.core.routing.StaticPriority;
@@ -28,7 +32,9 @@ import java.util.stream.IntStream;
  * The experiment's policies: a routing policy plus a resolver, named {@code <routing>+<resolver>}.
  * {@code all} is every baseline with the schedule resolver, plus Thompson sampling with the naive
  * poller as the reference that ignores NPCI limits. The pending-aware Thompson sampling variants
- * ({@code ts-pa}, and the {@code ts-lambda} ablation) are named explicitly.
+ * ({@code ts-pa}, and the {@code ts-lambda} ablation) are named explicitly. Any routing policy can be
+ * wrapped in outage elimination (DESIGN §8.5) by adding {@code -elim} to its name, e.g.
+ * {@code ts-elim+schedule}.
  */
 public final class Policies {
 
@@ -44,11 +50,15 @@ public final class Policies {
 
     private Policies() {}
 
-    /** One policy combination. */
+    /** One policy combination; {@code routing} may carry the {@code -elim} suffix. */
     public record Spec(String routing, String resolver) {
         public Spec {
-            if (!ROUTING.contains(routing)) {
-                throw new IllegalArgumentException("unknown routing policy " + routing + "; known: " + ROUTING);
+            String base = routing.endsWith(EliminatingPolicy.SUFFIX)
+                    ? routing.substring(0, routing.length() - EliminatingPolicy.SUFFIX.length())
+                    : routing;
+            if (!ROUTING.contains(base)) {
+                throw new IllegalArgumentException("unknown routing policy " + routing + "; known: " + ROUTING
+                        + ", each optionally with " + EliminatingPolicy.SUFFIX);
             }
             if (!RESOLVERS.contains(resolver)) {
                 throw new IllegalArgumentException("unknown resolver " + resolver + "; known: " + RESOLVERS);
@@ -57,6 +67,17 @@ public final class Policies {
 
         public String name() {
             return routing + "+" + resolver;
+        }
+
+        /** Whether routing is wrapped in outage elimination. */
+        public boolean eliminates() {
+            return routing.endsWith(EliminatingPolicy.SUFFIX);
+        }
+
+        /** The routing policy without the elimination suffix. */
+        public String baseRouting() {
+            return eliminates() ? routing.substring(0, routing.length() - EliminatingPolicy.SUFFIX.length())
+                    : routing;
         }
 
         /** Whether it ignores NPCI limits (its R4/R5 violations are reported, not failures). */
@@ -121,16 +142,45 @@ public final class Policies {
         }
     }
 
+    /** A run's router and the transition log of each of its outage detectors, in the order configured. */
+    public record Instruments(CoreSimRouter router, List<List<HealthTransition>> health) {
+        public Instruments {
+            Objects.requireNonNull(router, "router");
+            health = List.copyOf(health);
+        }
+    }
+
     /**
-     * A simulator router factory for {@code spec}. Each router it creates is handed to {@code created}
-     * so the caller can read the gate's counters after the run.
+     * A simulator router factory for {@code spec} with one outage detector per entry of
+     * {@code detectors}, each logging its transitions. If the spec eliminates, the first detector is the
+     * one the elimination wrapper uses (with probe share {@code probeShare}); every other detector only
+     * watches. Each router it creates is handed to {@code created} with its logs.
      */
-    public static SimRouter.Factory factory(Spec spec, RouterSetup setup, Consumer<CoreSimRouter> created) {
+    public static SimRouter.Factory factory(Spec spec, RouterSetup setup, List<CusumDetector.Config> detectors,
+            double probeShare, Consumer<Instruments> created) {
+        if (spec.eliminates() && detectors.isEmpty()) {
+            throw new IllegalArgumentException(spec.name() + " needs a detector configuration");
+        }
+        List<CusumDetector.Config> configs = List.copyOf(detectors);
         return (pspIds, rngs) -> {
             if (!pspIds.equals(setup.psps())) {
                 throw new IllegalArgumentException("world PSPs " + pspIds + " differ from setup " + setup.psps());
             }
-            CoreSimRouter router = new CoreSimRouter(routing(spec.routing(), setup, rngs), (client, scheduler) -> {
+            List<List<HealthTransition>> logs = new ArrayList<>();
+            List<HealthDetector> shadows = new ArrayList<>();
+            RoutingPolicy policy = routing(spec.baseRouting(), setup, rngs);
+            for (int i = 0; i < configs.size(); i++) {
+                List<HealthTransition> log = new ArrayList<>();
+                logs.add(log);
+                CusumDetector detector = new CusumDetector(setup.psps(), setup.banks(), configs.get(i), log::add);
+                if (i == 0 && spec.eliminates()) {
+                    policy = new EliminatingPolicy(policy, detector, setup.psps(), probeShare,
+                            rngs.stream("router/" + spec.routing() + "/probe"));
+                } else {
+                    shadows.add(detector);
+                }
+            }
+            CoreSimRouter router = new CoreSimRouter(policy, (client, scheduler) -> {
                 if (spec.bypassesLimits()) {
                     StatusCheckGate gate = new StatusCheckGate(setup.limits(), setup.gateBanks(), setup.peakHours(),
                             client, StatusCheckGate.Mode.BYPASS);
@@ -140,8 +190,8 @@ public final class Policies {
                         client, StatusCheckGate.Mode.ENFORCE);
                 return new CoreSimRouter.Resolution(new ScheduleResolver(gate, scheduler,
                         rngs.stream("router/schedule/jitter"), ScheduleResolver.Schedule.defaults()), gate);
-            });
-            created.accept(router);
+            }, shadows);
+            created.accept(new Instruments(router, logs));
             return router;
         };
     }

@@ -76,7 +76,7 @@ Single-threaded discrete-event simulator: priority queue of timestamped events, 
 
 **Calibration** (document sources in RESULTS.md): technical declines mostly under 1% per bank with one or two weaker banks; business declines around 5% or under; pending low single-digit %; incident success rates in the March 2025 replay around 50–60% for about an hour (approximation from public reporting).
 
-**Scenarios** (YAML): `psp_partial_outage`, `psp_latency_spike`, `bank_degradation` (routing can't fix it; resolver must not storm it), `flapping`, `slow_drift`, `peak_rush`, `pending_surge` (a PSP's attempts go pending instead of failing — the case where pending-aware methods should matter most), `upi_2025_03_replay`. `scenarios/train/` and `scenarios/holdout/` differ in magnitudes, durations, affected PSPs/banks and timing.
+**Scenarios** (YAML): `psp_partial_outage`, `psp_latency_spike`, `bank_degradation` (routing can't fix it; resolver must not storm it), `flapping`, `slow_drift`, `peak_rush`, `pending_surge` (a PSP's attempts go pending instead of failing — the case where pending-aware methods should matter most), `upi_2025_03_replay`. `scenarios/train/` and `scenarios/holdout/` differ in magnitudes, durations, affected PSPs/banks and timing. Each set also has `quiet_day`, an incident-free day for the outage detector's false-alarm rate; the holdout one is a different day with a different (weekend-like) arrival shape, since the RNG depends only on the seed and a date change alone would replay the train day.
 
 ## 7. NPCI limits and the status-check gate
 

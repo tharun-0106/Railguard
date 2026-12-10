@@ -28,8 +28,8 @@ class HoldoutAuditTest {
                 new PrintStream(new ByteArrayOutputStream(), true, StandardCharsets.UTF_8));
 
         assertThat(outcome.failures()).isEmpty();
-        assertThat(outcome.scenarios()).hasSize(8);
-        assertThat(outcome.runs()).hasSize(8 * 7);
+        assertThat(outcome.scenarios()).hasSize(9);
+        assertThat(outcome.runs()).hasSize(9 * 7);
         for (RunSummary r : outcome.runs()) {
             assertThat(r.otherViolations()).as(r.scenario() + " " + r.policy()).isZero();
             if (r.bypassesLimits()) {

@@ -24,13 +24,26 @@ class ExperimentsMainTest {
     @TempDir
     static Path scenarios;
 
-    /** A one-scenario holdout set: the repository's baseline plus its holdout pending surge. */
+    /** A frozen detector config for the runs (the repository's is written by the tuning run). */
+    static Path detector;
+
+    /**
+     * Small sets: holdout is the repository's holdout pending surge; train is its train pending surge
+     * and quiet day. All start from the repository's baseline.
+     */
     @BeforeAll
     static void scenarioSet() throws IOException {
         Files.copy(Path.of("..", "scenarios", "baseline.yaml"), scenarios.resolve("baseline.yaml"));
         Files.createDirectories(scenarios.resolve("holdout"));
         Files.copy(Path.of("..", "scenarios", "holdout", "pending_surge.yaml"),
                 scenarios.resolve("holdout").resolve("pending_surge.yaml"));
+        Files.createDirectories(scenarios.resolve("train"));
+        for (String name : List.of("pending_surge.yaml", "quiet_day.yaml")) {
+            Files.copy(Path.of("..", "scenarios", "train", name), scenarios.resolve("train").resolve(name));
+        }
+        detector = scenarios.resolve("detector.yaml");
+        new DetectorSettings(io.railguard.core.health.CusumDetector.Config.of(0.05, 8), DetectorSettings.PROBE_SHARE,
+                "test").write(detector);
     }
 
     private int run(String... args) {
@@ -41,7 +54,8 @@ class ExperimentsMainTest {
 
     private int quickRun(Path outDir, int threads) {
         return run("--set", "holdout", "--policies", "all", "--seeds", "2", "--intents", "15000", "--threads",
-                Integer.toString(threads), "--scenarios", scenarios.toString(), "--out", outDir.toString());
+                Integer.toString(threads), "--scenarios", scenarios.toString(), "--out", outDir.toString(),
+                "--detector", detector.toString());
     }
 
     @Test
@@ -76,7 +90,8 @@ class ExperimentsMainTest {
 
     @Test
     void unknownScenarioNameIsRejected() {
-        assertThat(run("--only", "nope", "--scenarios", scenarios.toString())).isEqualTo(2);
+        assertThat(run("--only", "nope", "--scenarios", scenarios.toString(), "--detector", detector.toString()))
+                .isEqualTo(2);
         assertThat(err.toString(StandardCharsets.UTF_8)).contains("unknown scenario nope; known: [pending_surge]");
     }
 
@@ -88,7 +103,7 @@ class ExperimentsMainTest {
 
         assertThat(run("--set", "holdout", "--policies", "ts+schedule,ts-pa+schedule,ts-lambda+schedule", "--only",
                 "pending_surge", "--report", "pending-aware", "--seeds", "2", "--intents", "15000", "--scenarios",
-                scenarios.toString(), "--out", outDir.toString())).as(err.toString(StandardCharsets.UTF_8)).isZero();
+                scenarios.toString(), "--out", outDir.toString(), "--detector", detector.toString())).as(err.toString(StandardCharsets.UTF_8)).isZero();
 
         String both = Files.readString(outDir.resolve("RESULTS.md"));
         assertThat(both).startsWith(baselines);
@@ -114,7 +129,12 @@ class ExperimentsMainTest {
         "--seeds 0                 | --seeds must be between 1",
         "--seeds many              | --seeds must be an integer",
         "--seeds                   | --seeds needs a value",
-        "--set train --tune        | nothing to tune yet",
+        "--set holdout --tune      | --tune runs on --set train only",
+        "--tune                    | --tune runs on --set train only",
+        "--set train --tune --policies ts+schedule | drop --policies",
+        "--set train --tune --report x | drop --policies",
+        "--policies greedy-elim+schedule | unknown routing policy greedy-elim",
+        "--detector                | --detector needs a value",
         "--policies ts+poll        | unknown resolver poll",
         "--policies greedy+naive   | unknown routing policy greedy",
         "--fast                    | unknown argument --fast",
@@ -142,13 +162,63 @@ class ExperimentsMainTest {
 
         assertThat(second).isEqualTo(first).startsWith("# Results\n\nHand-written text.\n\n<!-- BEGIN GENERATED");
         assertThat(second.split("BEGIN GENERATED baselines-holdout", -1)).hasSize(2);
-        assertThat(second).contains("### pending_surge", "`ts+schedule`", "`ts+naive` †", "| n/a |",
-                "seeds 1–2", "charts/baselines-holdout-pending_surge.png");
+        assertThat(second).contains("### pending_surge", "`ts+schedule`", "`ts+naive` †",
+                "| Policy (outage detection) | Detected % | Detection delay (min) | Recovery (min) | False alarms / day |",
+                "δ = 0.05, h₁ = 8, h₂ = 16", "seeds 1–2", "charts/baselines-holdout-pending_surge.png");
+        assertThat(second).doesNotContain("n/a", "Elimination (`-elim`)");
         assertThat(outDir.resolve("charts").resolve("baselines-holdout-pending_surge.png")).isNotEmptyFile();
         List<String> runs = Files.readAllLines(outDir.resolve("results").resolve("baselines-holdout-runs.csv"));
         assertThat(runs).hasSize(1 + 5 * 2);
         assertThat(Files.readString(outDir.resolve("results").resolve("baselines-holdout-summary.csv")))
-                .contains("holdout,pending_surge,ts+schedule,success_rate,");
+                .contains("holdout,pending_surge,ts+schedule,success_rate,",
+                        "holdout,pending_surge,ts+schedule,false_alarms_per_day,");
+    }
+
+    @Test
+    void parsesTheElimSuffixOnAnyRoutingPolicy() {
+        List<Policies.Spec> specs = Policies.parseList("ts-elim+schedule,static-elim+schedule,ts-pa-elim+naive,ts+schedule");
+
+        assertThat(specs).extracting(Policies.Spec::eliminates).containsExactly(true, true, true, false);
+        assertThat(specs).extracting(Policies.Spec::baseRouting).containsExactly("ts", "static", "ts-pa", "ts");
+        assertThat(specs.get(2).bypassesLimits()).isTrue();
+    }
+
+    @Test
+    void eliminatingPoliciesRunCleanAndAreDescribed(@TempDir Path outDir) throws IOException {
+        assertThat(run("--set", "holdout", "--policies", "static+schedule,static-elim+schedule,ts-elim+schedule",
+                "--report", "detection", "--seeds", "2", "--intents", "15000", "--scenarios", scenarios.toString(),
+                "--out", outDir.toString(), "--detector", detector.toString()))
+                .as(err.toString(StandardCharsets.UTF_8)).isZero();
+
+        String section = Files.readString(outDir.resolve("RESULTS.md"));
+        assertThat(section).contains("## Outage detection and elimination on holdout scenarios",
+                "`static-elim+schedule`", "Elimination (`-elim`)", "ρ = 0.05");
+    }
+
+    @Test
+    void aMissingFrozenDetectorConfigAsksForTheTuningRun(@TempDir Path outDir) {
+        assertThat(run("--set", "holdout", "--scenarios", scenarios.toString(), "--out", outDir.toString(),
+                "--detector", outDir.resolve("none.yaml").toString())).isEqualTo(2);
+        assertThat(err.toString(StandardCharsets.UTF_8)).contains("--set train --tune first");
+    }
+
+    /** Tuning reads train only, writes the frozen file it chose, and a RESULTS.md section with every row. */
+    @Test
+    void tuningWritesTheFrozenConfigAndItsTable(@TempDir Path outDir) throws IOException {
+        Path frozen = outDir.resolve("config").resolve("detector.yaml");
+
+        assertThat(run("--set", "train", "--tune", "--seeds", "2", "--intents", "10000", "--scenarios",
+                scenarios.toString(), "--out", outDir.toString(), "--detector", frozen.toString()))
+                .as(err.toString(StandardCharsets.UTF_8)).isZero();
+
+        DetectorSettings settings = DetectorSettings.load(frozen);
+        assertThat(Tuning.grid()).contains(settings.detector());
+        assertThat(settings.probeShare()).isEqualTo(DetectorSettings.PROBE_SHARE);
+        String results = Files.readString(outDir.resolve("RESULTS.md"));
+        assertThat(results).contains("<!-- BEGIN GENERATED detector-tuning-train -->",
+                "## Outage-detector tuning on train scenarios", "**chosen**", settings.describe(),
+                "scripts\\experiments.cmd --set train --tune --seeds 2 --intents 10000", "2 scenarios");
+        assertThat(results.split("\n\\| [0-9.]+ \\| [0-9]+ \\|", -1)).hasSize(1 + Tuning.grid().size());
     }
 
     @Test

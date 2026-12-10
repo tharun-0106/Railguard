@@ -1,6 +1,6 @@
 package io.railguard.experiments;
 
-import io.railguard.experiments.sim.CoreSimRouter;
+import io.railguard.core.health.CusumDetector;
 import io.railguard.sim.audit.AuditReport;
 import io.railguard.sim.audit.Invariant;
 import io.railguard.sim.run.SimulationResult;
@@ -15,6 +15,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -38,12 +39,14 @@ public final class ExperimentRunner {
      * @param intents     expected intents per run, or 0 to keep each scenario's value
      * @param scenarioDir directory holding {@code train/} and {@code holdout/}
      * @param only        scenario names to run, in the set's order; empty for every scenario in the set
+     * @param detector    the frozen outage-detector configuration every run uses
      */
     public record Config(String set, List<Policies.Spec> policies, int seeds, long intents, int threads,
-            Path scenarioDir, List<String> only) {
+            Path scenarioDir, List<String> only, DetectorSettings detector) {
         public Config {
             policies = List.copyOf(policies);
             only = List.copyOf(only);
+            Objects.requireNonNull(detector, "detector");
             if (seeds <= 0 || threads <= 0 || intents < 0) {
                 throw new IllegalArgumentException("seeds and threads must be positive, intents non-negative");
             }
@@ -51,8 +54,8 @@ public final class ExperimentRunner {
 
         /** Every scenario in the set. */
         public Config(String set, List<Policies.Spec> policies, int seeds, long intents, int threads,
-                Path scenarioDir) {
-            this(set, policies, seeds, intents, threads, scenarioDir, List.of());
+                Path scenarioDir, DetectorSettings detector) {
+            this(set, policies, seeds, intents, threads, scenarioDir, List.of(), detector);
         }
     }
 
@@ -84,7 +87,7 @@ public final class ExperimentRunner {
             for (Task t : tasks) {
                 futures.add(pool.submit(() -> {
                     Done d = runOne(config.set(), scenarios.get(t.scenario()), config.policies().get(t.policy()),
-                            t.seed());
+                            t.seed(), config.detector());
                     int n = done.incrementAndGet();
                     if (n % Math.max(1, tasks.size() / 20) == 0 || n == tasks.size()) {
                         synchronized (progress) {
@@ -109,30 +112,35 @@ public final class ExperimentRunner {
         return new Outcome(scenarios, runs, failures);
     }
 
-    static Done runOne(String set, Scenario scenario, Policies.Spec spec, long seed) {
+    static Done runOne(String set, Scenario scenario, Policies.Spec spec, long seed, DetectorSettings detector) {
         Policies.RouterSetup setup = Policies.RouterSetup.of(scenario);
-        List<CoreSimRouter> routers = new ArrayList<>(1);
-        SimulationResult result = SimulationRunner.run(scenario, seed, Policies.factory(spec, setup, routers::add),
+        List<Policies.Instruments> routers = new ArrayList<>(1);
+        List<CusumDetector.Config> detectors = List.of(detector.detector());
+        SimulationResult result = SimulationRunner.run(scenario, seed,
+                Policies.factory(spec, setup, detectors, detector.probeShare(), routers::add),
                 ObservationListener.NONE);
         AuditReport audit = result.audit();
         if (seed == 1) {
             SimulationResult again = SimulationRunner.run(scenario, seed,
-                    Policies.factory(spec, setup, r -> {}), ObservationListener.NONE);
+                    Policies.factory(spec, setup, detectors, detector.probeShare(), r -> {}),
+                    ObservationListener.NONE);
             audit = audit.withDeterminism(result.resultsSha256(), again.resultsSha256());
         }
-        String failure = null;
-        String where = set + "/" + scenario.name() + " " + spec.name() + " seed " + seed;
+        String failure = failure(set + "/" + scenario.name() + " " + spec.name() + " seed " + seed, spec, audit);
+        return new Done(RunSummary.of(set, scenario, spec, seed, result, routers.getFirst()), failure);
+    }
+
+    /** Whether a run breaks invariants beyond what its policy is allowed to; null when clean. */
+    static String failure(String where, Policies.Spec spec, AuditReport audit) {
         if (spec.bypassesLimits()) {
             for (Invariant inv : Invariant.values()) {
                 if (inv != Invariant.R4 && inv != Invariant.R5 && audit.count(inv) > 0) {
-                    failure = where + " (limit-bypassing policy) broke " + inv + ":\n" + audit.render();
-                    break;
+                    return where + " (limit-bypassing policy) broke " + inv + ":\n" + audit.render();
                 }
             }
-        } else if (!audit.passed()) {
-            failure = where + ":\n" + audit.render();
+            return null;
         }
-        return new Done(RunSummary.of(set, scenario, spec, seed, result, routers.getFirst()), failure);
+        return audit.passed() ? null : where + ":\n" + audit.render();
     }
 
     /** The scenarios named in {@code only} (all when empty), in their original order; unknown names fail. */

@@ -10,6 +10,8 @@ import static org.assertj.core.api.Assertions.within;
 
 import io.railguard.core.outcome.Outcome;
 import io.railguard.core.payment.PaymentMethod;
+import io.railguard.core.posterior.FractionalImputation;
+import io.railguard.core.posterior.LambdaPenalty;
 import java.util.List;
 import java.util.SplittableRandom;
 import org.junit.jupiter.api.Test;
@@ -165,6 +167,119 @@ class ThompsonSamplingTest {
         for (int i = 0; i < 300; i++) {
             assertThat(few.route(ctx(i, PaymentMethod.CARD, "bank-a"), T0).chosenPsp())
                     .isEqualTo(many.route(ctx(i, PaymentMethod.CARD, "bank-a"), T0).chosenPsp());
+        }
+    }
+
+    // --- pending-aware variants ---
+
+    static ThompsonSampling pendingAware(long seed, PendingAwarePosterior pending) {
+        return new ThompsonSampling(PSPS, BANKS, CONFIG, "ts-pa", pending, new SplittableRandom(seed),
+                new SplittableRandom(seed + 1), new SplittableRandom(seed + 2));
+    }
+
+    static FractionalImputation imputation() {
+        return new FractionalImputation(PSPS, BANKS, CONFIG.halfLifeMillis(), FractionalImputation.Config.defaults());
+    }
+
+    static ObservedOutcome attempt(long t, ObservedOutcome.Source source, long id, String psp, Outcome outcome) {
+        return new ObservedOutcome(t, source, id, id, psp, "bank-a", PaymentMethod.UPI_INTENT, outcome);
+    }
+
+    /**
+     * Equal resolved history on every PSP; pending attempts have so far ended in failure; then psp-a's
+     * attempts pile up in pending. Returns the time to route at.
+     */
+    static long pendingPileUp(List<RoutingPolicy> policies) {
+        for (RoutingPolicy policy : policies) {
+            for (String psp : PSPS) {
+                for (int i = 0; i < 300; i++) {
+                    policy.observe(seen(T0, psp, PaymentMethod.UPI_INTENT, "bank-a", Outcome.SUCCESS));
+                }
+                for (int i = 0; i < 10; i++) {
+                    policy.observe(seen(T0, psp, PaymentMethod.UPI_INTENT, "bank-a", TECH));
+                }
+            }
+            for (long id = 100; id < 120; id++) {
+                policy.observe(attempt(T0, ObservedOutcome.Source.RESPONSE, id, PSPS.get((int) (id % 4)), Outcome.PENDING));
+            }
+            for (long id = 100; id < 120; id++) {
+                policy.observe(attempt(T0 + 10_000, ObservedOutcome.Source.WEBHOOK, id, PSPS.get((int) (id % 4)), TECH));
+            }
+            for (long id = 1_000; id < 1_200; id++) {
+                policy.observe(attempt(T0 + 20_000, ObservedOutcome.Source.RESPONSE, id, "psp-a", Outcome.PENDING));
+            }
+        }
+        return T0 + 80_000;
+    }
+
+    static double shareTo(RoutingPolicy policy, String psp, long now) {
+        int n = 2_000;
+        int count = 0;
+        for (int i = 0; i < n; i++) {
+            if (policy.route(ctx(i, PaymentMethod.UPI_INTENT, "bank-a"), now).chosenPsp().equals(psp)) {
+                count++;
+            }
+        }
+        return (double) count / n;
+    }
+
+    @Test
+    void movesTrafficAwayFromAPspWhosePendingAttemptsPileUpBeforeAnyResolves() {
+        ThompsonSampling standard = ts(3);
+        ThompsonSampling aware = pendingAware(3, imputation());
+        long now = pendingPileUp(List.of(standard, aware));
+
+        double standardShare = shareTo(standard, "psp-a", now);
+        double awareShare = shareTo(aware, "psp-a", now);
+
+        assertThat(standardShare).isBetween(0.15, 0.35);
+        assertThat(awareShare).isLessThan(0.03);
+    }
+
+    @Test
+    void lambdaPenaltyAlsoPenalisesOldPendingAttempts() {
+        ThompsonSampling penalised = new ThompsonSampling(PSPS, BANKS, CONFIG, "ts-lambda",
+                new LambdaPenalty(PSPS, BANKS, CONFIG.halfLifeMillis(), LambdaPenalty.Config.defaults()),
+                new SplittableRandom(3), new SplittableRandom(4), new SplittableRandom(5));
+        long now = pendingPileUp(List.of(penalised)) + 60_000; // past τ = 90 s
+
+        assertThat(shareTo(penalised, "psp-a", now)).isLessThan(0.03);
+        assertThat(penalised.route(ctx(1, PaymentMethod.UPI_INTENT, "bank-a"), now).policy()).isEqualTo("ts-lambda");
+    }
+
+    @Test
+    void pendingAwareDecisionsLogAFlooredPropensityAndTheirName() {
+        ThompsonSampling aware = pendingAware(9, imputation());
+        long now = pendingPileUp(List.of(aware));
+        double floor = CONFIG.explore() / PSPS.size();
+        for (int i = 0; i < 500; i++) {
+            Decision d = aware.route(ctx(i, PaymentMethod.UPI_INTENT, "bank-a"), now + i);
+            assertThat(d.policy()).isEqualTo("ts-pa");
+            assertThat(d.propensity()).isBetween(floor, 1.0);
+            assertThat(d.candidates()).hasSize(4);
+        }
+    }
+
+    /** With nothing pending, the pending-aware variant decides exactly like standard TS on the same streams. */
+    @Test
+    void withoutPendingAttemptsThePendingAwareVariantIsStandardThompsonSampling() {
+        ThompsonSampling standard = ts(21);
+        ThompsonSampling aware = pendingAware(21, imputation());
+        ThompsonSampling nullPending = new ThompsonSampling(PSPS, BANKS, CONFIG, ThompsonSampling.NAME, null,
+                new SplittableRandom(21), new SplittableRandom(22), new SplittableRandom(23));
+        for (int i = 0; i < 500; i++) {
+            Outcome o = i % 6 == 0 ? TECH : Outcome.SUCCESS;
+            String psp = PSPS.get(i % 4);
+            for (ThompsonSampling policy : List.of(standard, aware, nullPending)) {
+                policy.observe(seen(T0 + i * 1_000L, psp, PaymentMethod.UPI_INTENT, "bank-b", o));
+            }
+            Decision expected = standard.route(ctx(i, PaymentMethod.UPI_INTENT, "bank-b"), T0 + i * 1_000L);
+            Decision got = aware.route(ctx(i, PaymentMethod.UPI_INTENT, "bank-b"), T0 + i * 1_000L);
+            assertThat(got.chosenPsp()).isEqualTo(expected.chosenPsp());
+            assertThat(got.propensity()).isEqualTo(expected.propensity());
+            assertThat(got.candidates()).isEqualTo(expected.candidates());
+            assertThat(nullPending.route(ctx(i, PaymentMethod.UPI_INTENT, "bank-b"), T0 + i * 1_000L))
+                    .isEqualTo(expected);
         }
     }
 }

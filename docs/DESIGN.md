@@ -104,6 +104,13 @@ Posterior used for routing: Beta(α + Σ q(aᵢ), β + Σ (1 − q(aᵢ))) over 
 
 Ablations: no pending information (standard TS); simple penalty (failures += λ · pending older than τ).
 
+Implementation choices (fixed before any run, not tuned):
+- **Observed resolution.** The age of an attempt starts at its PENDING or TIMEOUT response and ends when the router *learns* the final outcome (webhook or status check), because a policy sees only observations. So S(a) is the probability that the outcome is still unknown at age a, which is exactly the population that gets imputed.
+- **Estimator.** A decayed actuarial life table (Kaplan–Meier for grouped ages) over fixed age bins, from 0 s to 4 h, with the last bin open-ended. Open attempts are right-censored: they are at risk in every bin they have passed and half at risk in the bin they are in. Each attempt carries one decay weight, set at its start; half-life 60 min. Resolutions split into success, technical failure and neutral (a business decline, which TS ignores too). q(a) is the probability of eventual success; the matching eventual-failure share replaces 1 − q, so the two sum to at most 1.
+- **Pooling.** Hazards of a (PSP, bank, kind) cell shrink toward the (PSP, kind) curve, which shrinks toward a global curve. Each parent is worth 20 pseudo-attempts per bin, and the global prior is hazard 0.5 with q 0.5. Kind is pending or timeout, kept apart because timeouts end in success far less often.
+- **Imputation.** Open attempts at least 30 s old are imputed at all three TS levels: PSP, (PSP, method) and (PSP, method, bank). Each is weighted by TS's own decay from its start. Pseudo-counts are rebuilt when virtual time crosses a 5 s boundary.
+- **λ-penalty ablation.** λ = 0.5 and τ = 90 s (the NPCI minimum check delay), with the same decay weights and refresh.
+
 ### 8.3 Feedback-cost-aware routing (C2)
 
 Thompson score for PSP p: θ̃ₚ − κ · ĉₚ, where ĉₚ is the estimated status-check cost per payment on p (pending rate × expected checks needed). κ = 0 is an ablation. Report the success-vs-budget trade-off curve over κ.

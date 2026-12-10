@@ -14,8 +14,8 @@ import java.util.SplittableRandom;
 
 /**
  * Baseline Thompson sampling (DESIGN §8.1): a Beta posterior per (PSP, segment), with hierarchical
- * fallback and exponential decay. It learns only from resolved outcomes: pending and timed-out
- * attempts count once a webhook or status check resolves them (the pending-aware variant is separate).
+ * fallback and exponential decay. It learns from resolved outcomes: pending and timed-out attempts
+ * count once a webhook or status check resolves them, unless a pending-aware posterior is given (below).
  *
  * <p><b>Hierarchy.</b> Three levels per PSP: PSP → (PSP, method) → (PSP, method, bank). The PSP level
  * has a Beta(1, 1) prior; each lower level uses its parent's posterior mean {@code μ} as a prior worth
@@ -28,6 +28,11 @@ import java.util.SplittableRandom;
  * estimate of {@link ArgmaxPropensity} from {@code propensitySamples} draws per PSP taken from a
  * separate stream, so the estimate's accuracy never changes which PSP is chosen. Candidate scores are
  * the posterior draws that decided.
+ *
+ * <p><b>Pending-aware variants</b> (DESIGN §8.2). Given a {@link PendingAwarePosterior}, its
+ * pseudo-counts for still-unresolved attempts are added to the observed counts at every level before
+ * sampling, so decisions, candidate scores and propensities all use the adjusted posterior. Without
+ * one, the arithmetic is exactly that of the baseline.
  */
 public final class ThompsonSampling implements RoutingPolicy {
 
@@ -68,6 +73,8 @@ public final class ThompsonSampling implements RoutingPolicy {
     private final Map<String, Integer> pspIndex = new HashMap<>(); // lookup only
     private final Map<String, Integer> bankIndex = new HashMap<>(); // lookup only
     private final Config config;
+    private final String name;
+    private final PendingAwarePosterior pending; // null: standard Thompson sampling
     private final ObservedStats pspStats;
     private final ObservedStats methodStats;
     private final ObservedStats bankStats;
@@ -88,6 +95,20 @@ public final class ThompsonSampling implements RoutingPolicy {
      */
     public ThompsonSampling(List<String> psps, List<String> banks, Config config, SplittableRandom decisionRng,
             SplittableRandom exploreRng, SplittableRandom propensityRng) {
+        this(psps, banks, config, NAME, null, decisionRng, exploreRng, propensityRng);
+    }
+
+    /**
+     * A pending-aware variant: {@code pending} must have been built with the same PSP and bank lists.
+     *
+     * @param name    the policy name recorded in every decision
+     * @param pending pseudo-counts for unresolved attempts; null for standard Thompson sampling
+     */
+    public ThompsonSampling(List<String> psps, List<String> banks, Config config, String name,
+            PendingAwarePosterior pending, SplittableRandom decisionRng, SplittableRandom exploreRng,
+            SplittableRandom propensityRng) {
+        this.name = Objects.requireNonNull(name, "name");
+        this.pending = pending;
         this.psps = List.copyOf(Objects.requireNonNull(psps, "psps"));
         this.banks = List.copyOf(Objects.requireNonNull(banks, "banks"));
         if (this.psps.isEmpty() || new HashSet<>(this.psps).size() != this.psps.size()) {
@@ -117,7 +138,7 @@ public final class ThompsonSampling implements RoutingPolicy {
 
     @Override
     public String name() {
-        return NAME;
+        return name;
     }
 
     @Override
@@ -152,23 +173,36 @@ public final class ThompsonSampling implements RoutingPolicy {
         for (int p = 0; p < k; p++) {
             candidates.add(new Decision.Candidate(psps.get(p), theta[p]));
         }
-        return new Decision(NAME, candidates, psps.get(chosen), propensity,
+        return new Decision(name, candidates, psps.get(chosen), propensity,
                 explore ? "explore" : "highest posterior draw");
     }
 
     /** Posterior Beta(alpha, beta) of PSP p for method m and bank b (null: unknown bank), at {@code now}. */
     void posterior(int p, int m, Integer b, long now, double[] alpha, double[] beta) {
+        PseudoCounts extra = pending == null ? null : pending.pseudoCounts(now);
         double a = 1 + pspStats.successes(p, now);
         double f = 1 + pspStats.failures(p, now);
+        if (extra != null) {
+            a += extra.pspSuccesses(p);
+            f += extra.pspFailures(p);
+        }
         int methodKey = p * METHODS + m;
         double mean = a / (a + f);
         a = config.priorStrength() * mean + methodStats.successes(methodKey, now);
         f = config.priorStrength() * (1 - mean) + methodStats.failures(methodKey, now);
+        if (extra != null) {
+            a += extra.methodSuccesses(methodKey);
+            f += extra.methodFailures(methodKey);
+        }
         if (b != null) {
             int bankKey = methodKey * banks.size() + b;
             mean = a / (a + f);
             a = config.priorStrength() * mean + bankStats.successes(bankKey, now);
             f = config.priorStrength() * (1 - mean) + bankStats.failures(bankKey, now);
+            if (extra != null) {
+                a += extra.bankSuccesses(bankKey);
+                f += extra.bankFailures(bankKey);
+            }
         }
         alpha[p] = a;
         beta[p] = f;
@@ -176,6 +210,9 @@ public final class ThompsonSampling implements RoutingPolicy {
 
     @Override
     public void observe(ObservedOutcome outcome) {
+        if (pending != null) {
+            pending.observe(outcome);
+        }
         int reward = outcome.reward();
         Integer p = pspIndex.get(outcome.psp());
         if (reward < 0 || p == null) {

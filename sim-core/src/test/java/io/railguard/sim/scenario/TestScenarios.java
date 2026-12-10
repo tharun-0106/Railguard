@@ -12,9 +12,10 @@ public final class TestScenarios {
 
     private TestScenarios() {}
 
+    /** The baseline's text with LF line endings, whatever the checkout's (edits below match on "\n"). */
     public static String baselineYaml() {
         try {
-            return Files.readString(BASELINE);
+            return Files.readString(BASELINE).replace("\r\n", "\n");
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }

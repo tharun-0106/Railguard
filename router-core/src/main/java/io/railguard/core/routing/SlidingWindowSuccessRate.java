@@ -8,6 +8,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.SplittableRandom;
 
 /**
@@ -15,7 +16,8 @@ import java.util.SplittableRandom;
  * Outcomes are counted in fixed time buckets; the window is the last {@code windowBuckets} buckets.
  * The score is the smoothed rate {@code (s + 1) / (n + 2)}. With probability ε the PSP is chosen
  * uniformly, otherwise the best score wins (ties to the PSP listed first), so the propensity is exact:
- * {@code (1 − ε) + ε / K} for the best PSP and {@code ε / K} for the others.
+ * {@code (1 − ε) + ε / K} for the best PSP and {@code ε / K} for the others. Restricted to some PSPs,
+ * the same rule runs over the K eligible ones.
  */
 public final class SlidingWindowSuccessRate implements RoutingPolicy {
 
@@ -79,34 +81,55 @@ public final class SlidingWindowSuccessRate implements RoutingPolicy {
 
     @Override
     public Decision route(PaymentContext context, long nowMillis) {
+        return choose(context, nowMillis, null);
+    }
+
+    @Override
+    public Decision route(PaymentContext context, long nowMillis, Set<String> eligible) {
+        return choose(context, nowMillis, Objects.requireNonNull(eligible, "eligible"));
+    }
+
+    /** {@code eligible} null: every PSP. */
+    private Decision choose(PaymentContext context, long nowMillis, Set<String> eligible) {
         int k = psps.size();
         long current = Math.floorDiv(nowMillis, bucketMillis);
-        double[] score = new double[k];
-        int best = 0;
+        int[] allowed = new int[k];
+        int n = 0;
         for (int p = 0; p < k; p++) {
-            int key = p * methods + context.method().ordinal();
+            if (eligible == null || eligible.contains(psps.get(p))) {
+                allowed[n++] = p;
+            }
+        }
+        if (n == 0) {
+            throw new IllegalArgumentException("no eligible PSP among " + psps + ": " + eligible);
+        }
+        double[] score = new double[n];
+        int best = 0;
+        for (int i = 0; i < n; i++) {
+            int key = allowed[i] * methods + context.method().ordinal();
             long s = 0;
-            long n = 0;
+            long t = 0;
             for (int slot = 0; slot < windowBuckets; slot++) {
                 long id = bucketId[key][slot];
                 if (id > current - windowBuckets && id <= current) {
                     s += successes[key][slot];
-                    n += trials[key][slot];
+                    t += trials[key][slot];
                 }
             }
-            score[p] = (s + 1.0) / (n + 2.0);
-            if (score[p] > score[best]) {
-                best = p;
+            score[i] = (s + 1.0) / (t + 2.0);
+            if (score[i] > score[best]) {
+                best = i;
             }
         }
         boolean explore = rng.nextDouble() < epsilon;
-        int chosen = explore ? rng.nextInt(k) : best;
-        double propensity = chosen == best ? (1 - epsilon) + epsilon / k : epsilon / k;
-        List<Decision.Candidate> candidates = new ArrayList<>(k);
-        for (int p = 0; p < k; p++) {
-            candidates.add(new Decision.Candidate(psps.get(p), score[p]));
+        int chosen = explore ? rng.nextInt(n) : best;
+        double propensity = chosen == best ? (1 - epsilon) + epsilon / n : epsilon / n;
+        List<Decision.Candidate> candidates = new ArrayList<>(n);
+        for (int i = 0; i < n; i++) {
+            candidates.add(new Decision.Candidate(psps.get(allowed[i]), score[i]));
         }
-        return new Decision(NAME, candidates, psps.get(chosen), propensity, explore ? "explore" : "best window rate");
+        return new Decision(NAME, candidates, psps.get(allowed[chosen]), propensity,
+                explore ? "explore" : "best window rate");
     }
 
     @Override

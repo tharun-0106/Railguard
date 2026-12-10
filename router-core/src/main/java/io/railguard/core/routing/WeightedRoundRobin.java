@@ -5,13 +5,15 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.SplittableRandom;
 
 /**
  * Baseline: fixed traffic split. Each attempt goes to PSP {@code p} with probability {@code w_p},
  * drawn from a seeded stream, so the long-run split matches the weights and the logged propensity
  * is the true probability {@code w_p} (a deterministic cycle would log propensity 1, which off-policy
- * evaluation cannot use). It learns nothing. A candidate's score is its weight.
+ * evaluation cannot use). It learns nothing. A candidate's score is its weight. Restricted to some
+ * PSPs, the weights are renormalised over the eligible ones.
  */
 public final class WeightedRoundRobin implements RoutingPolicy {
 
@@ -81,6 +83,37 @@ public final class WeightedRoundRobin implements RoutingPolicy {
             i++;
         }
         return new Decision(NAME, candidates, psps.get(i), candidates.get(i).score(), "weighted draw");
+    }
+
+    @Override
+    public Decision route(PaymentContext context, long nowMillis, Set<String> eligible) {
+        double total = 0;
+        int n = 0;
+        for (Decision.Candidate c : candidates) {
+            if (eligible.contains(c.psp())) {
+                total += c.score();
+                n++;
+            }
+        }
+        if (n == candidates.size()) {
+            return route(context, nowMillis);
+        }
+        if (n == 0) {
+            throw new IllegalArgumentException("no eligible PSP among " + psps + ": " + eligible);
+        }
+        List<Decision.Candidate> allowed = new ArrayList<>(n);
+        for (Decision.Candidate c : candidates) {
+            if (eligible.contains(c.psp())) {
+                allowed.add(new Decision.Candidate(c.psp(), c.score() / total));
+            }
+        }
+        double u = rng.nextDouble();
+        double acc = 0;
+        int i = 0;
+        while (i < allowed.size() - 1 && u >= (acc += allowed.get(i).score())) {
+            i++;
+        }
+        return new Decision(NAME, allowed, allowed.get(i).psp(), allowed.get(i).score(), "weighted draw");
     }
 
     @Override

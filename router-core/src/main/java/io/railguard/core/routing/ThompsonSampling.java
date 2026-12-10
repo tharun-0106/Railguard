@@ -10,6 +10,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.SplittableRandom;
 
 /**
@@ -33,6 +34,10 @@ import java.util.SplittableRandom;
  * pseudo-counts for still-unresolved attempts are added to the observed counts at every level before
  * sampling, so decisions, candidate scores and propensities all use the adjusted posterior. Without
  * one, the arithmetic is exactly that of the baseline.
+ *
+ * <p><b>Restricted routing.</b> Restricted to some PSPs, the same rule runs over the K eligible ones:
+ * argmax of their draws, uniform exploration among them, propensity from their draws only. Every PSP
+ * is still drawn, so the random streams advance the same way whatever the restriction.
  */
 public final class ThompsonSampling implements RoutingPolicy {
 
@@ -143,7 +148,27 @@ public final class ThompsonSampling implements RoutingPolicy {
 
     @Override
     public Decision route(PaymentContext context, long nowMillis) {
+        return choose(context, nowMillis, null);
+    }
+
+    @Override
+    public Decision route(PaymentContext context, long nowMillis, Set<String> eligible) {
+        return choose(context, nowMillis, Objects.requireNonNull(eligible, "eligible"));
+    }
+
+    /** {@code eligible} null: every PSP. */
+    private Decision choose(PaymentContext context, long nowMillis, Set<String> eligible) {
         int k = psps.size();
+        int[] allowed = new int[k];
+        int n = 0;
+        for (int p = 0; p < k; p++) {
+            if (eligible == null || eligible.contains(psps.get(p))) {
+                allowed[n++] = p;
+            }
+        }
+        if (n == 0) {
+            throw new IllegalArgumentException("no eligible PSP among " + psps + ": " + eligible);
+        }
         int m = context.method().ordinal();
         Integer b = bankIndex.get(context.bank());
         for (int p = 0; p < k; p++) {
@@ -151,29 +176,38 @@ public final class ThompsonSampling implements RoutingPolicy {
         }
 
         double[] theta = new double[k];
-        int best = 0;
         for (int p = 0; p < k; p++) {
             theta[p] = decisionDraws.sample(alpha[p], beta[p]);
-            if (theta[p] > theta[best]) {
-                best = p;
+        }
+        int best = 0;
+        for (int i = 1; i < n; i++) {
+            if (theta[allowed[i]] > theta[allowed[best]]) {
+                best = i;
             }
         }
         boolean explore = exploreRng.nextDouble() < config.explore();
-        int chosen = explore ? exploreRng.nextInt(k) : best;
+        int chosen = explore ? exploreRng.nextInt(n) : best;
 
         for (int p = 0; p < k; p++) {
             for (int i = 0; i < draws[p].length; i++) {
                 draws[p][i] = propensityDraws.sample(alpha[p], beta[p]);
             }
         }
-        double argmax = ArgmaxPropensity.estimate(draws)[chosen];
-        double propensity = (1 - config.explore()) * argmax + config.explore() / k;
-
-        List<Decision.Candidate> candidates = new ArrayList<>(k);
-        for (int p = 0; p < k; p++) {
-            candidates.add(new Decision.Candidate(psps.get(p), theta[p]));
+        double[][] eligibleDraws = draws;
+        if (n < k) {
+            eligibleDraws = new double[n][];
+            for (int i = 0; i < n; i++) {
+                eligibleDraws[i] = draws[allowed[i]];
+            }
         }
-        return new Decision(name, candidates, psps.get(chosen), propensity,
+        double argmax = ArgmaxPropensity.estimate(eligibleDraws)[chosen];
+        double propensity = (1 - config.explore()) * argmax + config.explore() / n;
+
+        List<Decision.Candidate> candidates = new ArrayList<>(n);
+        for (int i = 0; i < n; i++) {
+            candidates.add(new Decision.Candidate(psps.get(allowed[i]), theta[allowed[i]]));
+        }
+        return new Decision(name, candidates, psps.get(allowed[chosen]), propensity,
                 explore ? "explore" : "highest posterior draw");
     }
 

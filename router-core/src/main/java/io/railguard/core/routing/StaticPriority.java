@@ -5,10 +5,12 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * Baseline: always the first PSP of a fixed priority order (for example, cheapest fee first). It
  * learns nothing. Deterministic, so the propensity is 1. A candidate's score is its reverse rank.
+ * Restricted to some PSPs, it takes the first eligible one in the same order.
  */
 public final class StaticPriority implements RoutingPolicy {
 
@@ -38,6 +40,24 @@ public final class StaticPriority implements RoutingPolicy {
     @Override
     public Decision route(PaymentContext context, long nowMillis) {
         return new Decision(NAME, candidates, order.getFirst(), 1.0, "priority 1");
+    }
+
+    @Override
+    public Decision route(PaymentContext context, long nowMillis, Set<String> eligible) {
+        List<Decision.Candidate> allowed = new ArrayList<>(candidates.size());
+        for (Decision.Candidate c : candidates) {
+            if (eligible.contains(c.psp())) {
+                allowed.add(c);
+            }
+        }
+        if (allowed.size() == candidates.size()) {
+            return route(context, nowMillis);
+        }
+        if (allowed.isEmpty()) {
+            throw new IllegalArgumentException("no eligible PSP among " + order + ": " + eligible);
+        }
+        int rank = order.indexOf(allowed.getFirst().psp()) + 1;
+        return new Decision(NAME, allowed, allowed.getFirst().psp(), 1.0, "priority " + rank);
     }
 
     @Override

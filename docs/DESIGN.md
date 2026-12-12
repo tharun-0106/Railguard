@@ -183,6 +183,29 @@ Implementation choices (approved before any run, not tuned):
 
 **Validation**: the simulator runs the target policy online on the same seeds to get its true value. Report bias, variance and RMSE per estimator, split by normal vs incident windows and by log cutoff delay (1 min, 10 min, 1 h).
 
+Implementation choices (fixed before any run, not tuned):
+- **Policies.** The logging policy is `ts+schedule`. Targets must have a fixed action distribution: `static` (one-hot on the cheapest PSP) and `wrr` (∝ 1/fee), each run online with `schedule`. `ts` itself is also a target, on-policy: every weight is 1, and DM uses the chosen PSP's prediction. Its errors come from censoring alone.
+- **Log.** One row per decision, built only from what the router saw: context, candidates, chosen PSP, logged propensity, the PSP response (final, pending or timeout) and its time, and the first final outcome a webhook or status check reported and its time (if ever). One attempt per intent; no cascade.
+- **Windows and cutoff.**
+  - Incident window: an incident's [start, end), over the intents it covers, by arrival minute as in the incident-window success rate.
+  - Normal window: a whole hour with no incident active and none ended in the 30 min before it.
+  - Each window is estimated from a snapshot taken d ∈ {1 min, 10 min, 1 h} after it ends. Rows learned by then are observed (reward 1 for success, 0 otherwise); the rest are pending at cutoff, with age = snapshot − response time.
+  - Windows ending less than 1 h before arrivals stop are dropped, because the router stops observing when the run stops.
+- **Censoring model.** The router's own life table (§8.2 defaults: per (PSP, bank, pending/timeout), 60-min half-life, pooled) is fed the log's indeterminate responses and learned outcomes, as far as each snapshot shows them. It gives:
+  - q(a) for a pending row;
+  - for an observed indeterminate row with censoring age C, the probability it would be observed given its outcome: (q(0) − S(C)·q(C)) / q(0) for a success, ((1 − q(0)) − S(C)·(1 − q(C))) / (1 − q(0)) otherwise.
+
+  Conditioning on the outcome is required. Without it, rows resolved early are mostly successes whenever failures resolve slowly, and IPCW reduces to dropping pending rows. Observe probabilities are floored at 0.05; a final response has probability 1.
+- **Estimators.** 4 × 3. DM, IPS, SNIPS and DR, each with drop (naive A: rows and contexts removed), as-failure (naive B) and aware.
+  - Aware IPS and SNIPS weight observed rows by 1 / observe probability.
+  - Aware DM imputes q(a) for pending rows.
+  - Aware DR = aware DM + the IPCW-weighted residuals of observed rows.
+  - DM's outcome model is the mean per (PSP, method, payer bank) on the window's rows, shrunk to (PSP, method), PSP and the window mean, each parent worth 10 pseudo-rows.
+- **Truth and metrics.** Truth is the target run's ground-truth success over the window's intents; arrivals are identical across runs. Error = estimate − truth, in points.
+  - Bias: the per-seed mean over scenarios and windows of a type, with a 95% bootstrap CI over seeds.
+  - RMSE: the root of the per-seed mean squared error, whose CI is the root of that mean's CI.
+  - Paired comparison: the per-seed difference in mean absolute error, aware minus each naive treatment.
+
 ## 10. TLA+ model (spec) (C5)
 
 Model one or a few payment intents, two PSPs, pending, lost webhooks, status checks with the NPCI limits, cascade.

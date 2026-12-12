@@ -59,6 +59,16 @@ class ExperimentsMainTest {
     }
 
     @Test
+    void theReproduceCommandNamesTheLoggingPolicy() {
+        ExperimentsMain.Options o = ExperimentsMain.parse(List.of("--policies", "ts+schedule,wrr+schedule",
+                "--ope-log", "ts+schedule", "--report", "ope", "--seeds", "50", "--intents", "100000"));
+
+        assertThat(o.opeLog()).isEqualTo("ts+schedule");
+        assertThat(ExperimentsMain.command(o)).isEqualTo("scripts\\experiments.cmd --set holdout --policies "
+                + "ts+schedule,wrr+schedule --seeds 50 --report ope --intents 100000 --ope-log ts+schedule");
+    }
+
+    @Test
     void parsesDocumentedCommandLines() {
         ExperimentsMain.Options o = ExperimentsMain.parse(List.of("--set", "holdout", "--policies", "all", "--seeds",
                 "50"));
@@ -140,6 +150,12 @@ class ExperimentsMainTest {
         "--fast                    | unknown argument --fast",
         "--report Pending_Aware    | --report must be lower-case words",
         "--only ,                  | --only needs at least one scenario name",
+        "--ope-log                 | --ope-log needs a value",
+        "--policies ts+schedule,static+schedule --ope-log wrr+schedule | must be one of --policies",
+        "--policies ts+schedule,swsr+schedule --ope-log ts+schedule | swsr+schedule has no fixed action distribution",
+        "--policies ts+schedule,static-elim+schedule --ope-log ts+schedule | static-elim+schedule has no fixed",
+        "--policies ts+schedule+cascade,wrr+schedule --ope-log ts+schedule+cascade | one attempt per intent",
+        "--set train --tune --ope-log ts+schedule | drop --policies, --only, --report and --ope-log",
     })
     void rejectsBadArguments(String commandLine, String message) {
         assertThat(run(commandLine.split(" "))).isEqualTo(2);
@@ -241,6 +257,43 @@ class ExperimentsMainTest {
                 "## Outage-detector tuning on train scenarios", "**chosen**", settings.describe(),
                 "scripts\\experiments.cmd --set train --tune --seeds 2 --intents 10000", "2 scenarios");
         assertThat(results.split("\n\\| [0-9.]+ \\| [0-9]+ \\|", -1)).hasSize(1 + Tuning.grid().size());
+    }
+
+    private int opeRun(Path outDir, int threads) {
+        return run("--set", "holdout", "--policies", "ts+schedule,static+schedule,wrr+schedule", "--ope-log",
+                "ts+schedule", "--report", "ope", "--seeds", "2", "--intents", "15000", "--threads",
+                Integer.toString(threads), "--scenarios", scenarios.toString(), "--out", outDir.toString(),
+                "--detector", detector.toString());
+    }
+
+    @Test
+    void offPolicyReportHasH4TablesChartsAndIsByteIdentical(@TempDir Path one, @TempDir Path four)
+            throws IOException {
+        assertThat(opeRun(one, 1)).as(err.toString(StandardCharsets.UTF_8)).isZero();
+        assertThat(opeRun(four, 4)).as(err.toString(StandardCharsets.UTF_8)).isZero();
+
+        String section = Files.readString(one.resolve("RESULTS.md"));
+        assertThat(section).contains("## Off-policy evaluation with pending outcomes on holdout scenarios",
+                "--ope-log ts+schedule", "### Off-policy evaluation with pending outcomes (H4)",
+                "#### Rows pending at the cutoff", "#### H4: target `static+schedule`, all scenarios pooled",
+                "#### H4: target `wrr+schedule`, all scenarios pooled",
+                "#### H4: target `ts+schedule` (on-policy), all scenarios pooled",
+                "| `dr-aware` |", "| `snips-drop` |", "| `ips-as-failure` |", "| `dr-aware` | as-failure |",
+                "normal, 1 min", "incident, 1 h", "#### Incident windows on `pending_surge`",
+                "charts/ope-holdout-ope-bias-wrr-schedule-incident.png");
+        assertThat(section).doesNotContain("NaN");
+        for (String target : List.of("static-schedule", "wrr-schedule", "ts-schedule")) {
+            for (String kind : List.of("normal", "incident")) {
+                assertThat(one.resolve("charts").resolve("ope-holdout-ope-bias-" + target + "-" + kind + ".png"))
+                        .isNotEmptyFile();
+            }
+        }
+        List<String> csv = Files.readAllLines(one.resolve("results").resolve("ope-holdout-ope.csv"));
+        assertThat(csv.getFirst()).startsWith("target,on_policy,window,cutoff_ms,estimator,bias_pts");
+        assertThat(csv).hasSize(1 + 3 * 2 * 3 * 12);
+        for (String file : List.of("RESULTS.md", "results/ope-holdout-ope.csv", "results/ope-holdout-runs.csv")) {
+            assertThat(Files.readString(four.resolve(file))).as(file).isEqualTo(Files.readString(one.resolve(file)));
+        }
     }
 
     @Test

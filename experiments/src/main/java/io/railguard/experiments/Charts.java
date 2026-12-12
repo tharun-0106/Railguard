@@ -171,6 +171,55 @@ public final class Charts {
         }
     }
 
+    /** One line of a bias-by-cutoff chart: bias per cutoff with its 95% CI. */
+    record BiasSeries(String name, double[] bias, double[] low, double[] high, boolean dashed) {}
+
+    /**
+     * Off-policy estimation bias (y, percentage points, with 95% CI error bars) against the log cutoff
+     * delay (x, minutes, log scale), one line per estimator; a dashed grey line marks zero bias.
+     */
+    static void biasByCutoff(Path file, String title, double[] cutoffMinutes, List<BiasSeries> series) {
+        System.setProperty("java.awt.headless", "true");
+        XYChart chart = new XYChartBuilder().width(1000).height(520).title(title)
+                .xAxisTitle("Log cutoff after the window ends: 1, 10 and 60 min (log scale)")
+                .yAxisTitle("Bias, estimate − online truth (pts)").build();
+        var st = style(chart);
+        st.setXAxisLogarithmic(true);
+        st.setXAxisDecimalPattern("0");
+        st.setDecimalPattern("0.0");
+        st.setErrorBarsColorSeriesColor(true);
+        st.setMarkerSize(8);
+        XYSeries zero = chart.addSeries("zero bias", new double[] {cutoffMinutes[0], cutoffMinutes[cutoffMinutes.length - 1]},
+                new double[] {0, 0});
+        zero.setMarker(SeriesMarkers.NONE);
+        zero.setLineStyle(SeriesLines.DASH_DASH);
+        zero.setLineWidth(1.5f);
+        zero.setLineColor(AXIS);
+        zero.setShowInLegend(false);
+        for (int i = 0; i < series.size() && i < SERIES.length; i++) {
+            BiasSeries b = series.get(i);
+            double[] err = new double[b.bias().length];
+            for (int j = 0; j < err.length; j++) {
+                err[j] = Math.max(b.bias()[j] - b.low()[j], b.high()[j] - b.bias()[j]);
+                if (Double.isNaN(err[j])) {
+                    err[j] = 0;
+                }
+            }
+            XYSeries line = chart.addSeries(b.name(), cutoffMinutes, b.bias(), err);
+            line.setMarker(SeriesMarkers.CIRCLE);
+            line.setMarkerColor(SERIES[i]);
+            line.setLineStyle(b.dashed() ? SeriesLines.DASH_DOT : SeriesLines.SOLID);
+            line.setLineWidth(2f);
+            line.setLineColor(SERIES[i]);
+        }
+        try {
+            Files.createDirectories(file.toAbsolutePath().getParent());
+            BitmapEncoder.saveBitmapWithDPI(chart, file.toString(), BitmapEncoder.BitmapFormat.PNG, 144);
+        } catch (IOException e) {
+            throw new UncheckedIOException("cannot write " + file, e);
+        }
+    }
+
     /** One line of a trade-off chart: a point per κ, with the larger side of the 95% CI on y and a label. */
     record TradeoffSeries(String name, double[] x, double[] y, double[] yError, String[] labels) {}
 

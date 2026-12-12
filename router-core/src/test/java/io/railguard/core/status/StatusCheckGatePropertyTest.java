@@ -238,4 +238,40 @@ class StatusCheckGatePropertyTest {
         assertThat(gate.wouldBreak(Rule.TOKEN_BUCKET)).isEqualTo(noToken);
         assertThat(gate.sent()).isEqualTo(requests.size());
     }
+
+    /**
+     * Preview is the request's answer without its effects: before each request, preview gives the
+     * same answer (deferral time and rules included), changes no state (a second preview agrees),
+     * sends nothing and counts nothing.
+     */
+    @Property(tries = 10_000)
+    void previewAnswersLikeRequestAndChangesNothing(@ForAll long seed) {
+        int[] calls = new int[1];
+        StatusCheckGate gate = new StatusCheckGate(LIMITS, BANKS, PEAK_HOURS, (id, customer) -> calls[0]++,
+                Mode.ENFORCE);
+        for (Request r : requests(seed)) {
+            long deferredBefore = 0;
+            for (Rule rule : Rule.values()) {
+                deferredBefore += gate.deferred(rule);
+            }
+            int callsBefore = calls[0];
+            long sentBefore = gate.sent();
+            int inWindowBefore = gate.checksInWindow(r.attempt(), r.time());
+            Result preview = gate.preview(r.toCheck(), r.time());
+            assertThat(gate.preview(r.toCheck(), r.time())).isEqualTo(preview);
+            long deferredAfter = 0;
+            for (Rule rule : Rule.values()) {
+                deferredAfter += gate.deferred(rule);
+            }
+            assertThat(deferredAfter).isEqualTo(deferredBefore);
+            assertThat(calls[0]).isEqualTo(callsBefore);
+            assertThat(gate.sent()).isEqualTo(sentBefore);
+            assertThat(gate.checksInWindow(r.attempt(), r.time())).isEqualTo(inWindowBefore);
+
+            Result result = gate.request(r.toCheck(), r.time());
+            assertThat(result).isEqualTo(preview);
+            assertThat(gate.checksInWindow(r.attempt(), r.time()))
+                    .isEqualTo(inWindowBefore + (result instanceof Sent ? 1 : 0));
+        }
+    }
 }

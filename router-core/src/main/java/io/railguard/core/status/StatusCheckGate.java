@@ -144,14 +144,73 @@ public final class StatusCheckGate {
      * defers it.
      */
     public Result request(CheckRequest request, long now) {
+        int b = bank(request);
+        long[] times = pruned(request.attemptId(), now);
+        long availableTokens = tokensAt(b, now);
+        EnumSet<Rule> broken = EnumSet.noneOf(Rule.class);
+        long notBefore = evaluate(request, now, b, times, availableTokens, broken);
+
+        if (!broken.isEmpty() && mode == Mode.ENFORCE) {
+            broken.forEach(r -> deferred.merge(r, 1L, Long::sum));
+            return new Deferred(notBefore, broken);
+        }
+        broken.forEach(r -> wouldBreak.merge(r, 1L, Long::sum));
+
+        // commit: record the check against every rule's state, then send
+        long[] updated = Arrays.copyOf(times, times.length + 1);
+        updated[times.length] = now;
+        checkTimes.put(request.attemptId(), updated);
+        boolean countsForPeak = !request.customerInitiated() && peakHours.isPeak(now);
+        long second = Math.floorDiv(now, 1000L);
+        if (countsForPeak) {
+            if (second != peakSecond[b]) {
+                peakSecond[b] = second;
+                peakCount[b] = 0;
+            }
+            peakCount[b]++;
+        }
+        tokens[b] = availableTokens >= BankBudget.MICROS_PER_TOKEN
+                ? availableTokens - BankBudget.MICROS_PER_TOKEN
+                : availableTokens;
+        tokensAt[b] = now;
+        sent++;
+        client.check(request.attemptId(), request.customerInitiated());
+        return SENT;
+    }
+
+    /**
+     * What {@link #request} would answer now, under the rules alone, without sending anything or
+     * changing any state or counter: {@link Sent} if every rule allows the check, otherwise the
+     * {@link Deferred} it would get. In {@link Mode#BYPASS} it still reports the rules a check would break.
+     */
+    public Result preview(CheckRequest request, long now) {
+        int b = bank(request);
+        EnumSet<Rule> broken = EnumSet.noneOf(Rule.class);
+        long notBefore = evaluate(request, now, b, pruned(request.attemptId(), now), tokensAt(b, now), broken);
+        return broken.isEmpty() ? SENT : new Deferred(notBefore, broken);
+    }
+
+    /** Checks of the attempt sent within the sliding window ending at {@code now}. */
+    public int checksInWindow(long attemptId, long now) {
+        return pruned(attemptId, now).length;
+    }
+
+    /** The per-attempt cap and window this gate enforces. */
+    public StatusCheckLimits limits() {
+        return limits;
+    }
+
+    private int bank(CheckRequest request) {
         Integer index = bankIndex.get(request.bank());
         if (index == null) {
             throw new IllegalArgumentException("unknown bank " + request.bank());
         }
-        int b = index;
-        long[] times = pruned(request.attemptId(), now);
-        long availableTokens = tokensAt(b, now);
-        EnumSet<Rule> broken = EnumSet.noneOf(Rule.class);
+        return index;
+    }
+
+    /** Adds every rule the check breaks now to {@code broken} and returns the earliest time worth asking again. */
+    private long evaluate(CheckRequest request, long now, int b, long[] times, long availableTokens,
+            EnumSet<Rule> broken) {
         long notBefore = now;
 
         long earliest = request.attemptCreatedAt() + limits.minDelayMs();
@@ -177,31 +236,7 @@ public final class StatusCheckGate {
             long refill = budgets[b].refillPerMs();
             notBefore = Math.max(notBefore, now + (missing + refill - 1) / refill);
         }
-
-        if (!broken.isEmpty() && mode == Mode.ENFORCE) {
-            broken.forEach(r -> deferred.merge(r, 1L, Long::sum));
-            return new Deferred(notBefore, broken);
-        }
-        broken.forEach(r -> wouldBreak.merge(r, 1L, Long::sum));
-
-        // commit: record the check against every rule's state, then send
-        long[] updated = Arrays.copyOf(times, times.length + 1);
-        updated[times.length] = now;
-        checkTimes.put(request.attemptId(), updated);
-        if (countsForPeak) {
-            if (second != peakSecond[b]) {
-                peakSecond[b] = second;
-                peakCount[b] = 0;
-            }
-            peakCount[b]++;
-        }
-        tokens[b] = availableTokens >= BankBudget.MICROS_PER_TOKEN
-                ? availableTokens - BankBudget.MICROS_PER_TOKEN
-                : availableTokens;
-        tokensAt[b] = now;
-        sent++;
-        client.check(request.attemptId(), request.customerInitiated());
-        return SENT;
+        return notBefore;
     }
 
     /** Drops what the gate remembers about an attempt that is resolved and will not be checked again. */

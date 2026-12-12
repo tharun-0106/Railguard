@@ -53,8 +53,7 @@ class ArchitectureTest {
                 .withImportOption(ImportOption.Predefined.DO_NOT_INCLUDE_JARS)
                 .importPackages("io.railguard.ope");
 
-        // ope has no production classes until the estimators land; don't fail on an empty module.
-        OPE_IS_PURE.allowEmptyShould(true).check(production);
+        OPE_IS_PURE.check(production);
     }
 
     /** Proves the rule has teeth: each fixture adds one forbidden dependency and must be rejected. */

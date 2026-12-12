@@ -1,5 +1,6 @@
 package io.railguard.core.resolution;
 
+import io.railguard.core.outcome.Outcome;
 import io.railguard.core.status.StatusCheckGate;
 import io.railguard.core.status.StatusCheckGate.CheckRequest;
 import io.railguard.core.time.Scheduler;
@@ -53,7 +54,7 @@ public final class NaivePoller implements PendingResolver {
     }
 
     @Override
-    public void onResolved(long attemptId, long nowMillis) {
+    public void onResolved(long attemptId, Outcome outcome, long nowMillis) {
         if (open.remove(attemptId) != null) {
             gate.forget(attemptId);
         }

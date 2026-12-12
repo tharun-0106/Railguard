@@ -20,4 +20,11 @@ public interface HealthDetector {
      * key that is DOWN has been down for at least the cool-down. True for healthy and degraded paths.
      */
     boolean probeable(String psp, String bank, long nowMillis);
+
+    /**
+     * How strongly the detector suspects the path, in [0, 1]: its alarm statistic for the PSP or the
+     * (PSP, bank) key, whichever is larger, relative to the DEGRADED threshold and capped at 1; 0 for
+     * unknown PSPs. The status-check allocator uses it to value checks (DESIGN §8.4).
+     */
+    double suspicion(String psp, String bank);
 }

@@ -5,10 +5,14 @@ import io.railguard.core.health.HealthDetector;
 import io.railguard.core.health.HealthTransition;
 import io.railguard.core.posterior.FractionalImputation;
 import io.railguard.core.posterior.LambdaPenalty;
+import io.railguard.core.posterior.ResolutionSurvival;
+import io.railguard.core.resolution.BudgetedResolver;
 import io.railguard.core.resolution.NaivePoller;
 import io.railguard.core.resolution.ScheduleResolver;
+import io.railguard.core.resolution.VoiAllocator;
 import io.railguard.core.routing.EliminatingPolicy;
 import io.railguard.core.routing.RoutingPolicy;
+import io.railguard.core.routing.SegmentPosterior;
 import io.railguard.core.routing.SlidingWindowSuccessRate;
 import io.railguard.core.routing.StaticPriority;
 import io.railguard.core.routing.ThompsonSampling;
@@ -34,7 +38,9 @@ import java.util.stream.IntStream;
  * poller as the reference that ignores NPCI limits. The pending-aware Thompson sampling variants
  * ({@code ts-pa}, and the {@code ts-lambda} ablation) are named explicitly. Any routing policy can be
  * wrapped in outage elimination (DESIGN §8.5) by adding {@code -elim} to its name, e.g.
- * {@code ts-elim+schedule}.
+ * {@code ts-elim+schedule}. The check allocators ({@code voi}, and the urgency-only ablation
+ * {@code voi-u}) need Thompson-family routing and spend a budget matched to {@link #BUDGET_REFERENCE}
+ * on the same (scenario, seed), optionally scaled: {@code ts-pa+voi@75}.
  */
 public final class Policies {
 
@@ -44,13 +50,22 @@ public final class Policies {
     public static final String TS_LAMBDA = "ts-lambda";
     public static final List<String> ROUTING = List.of(StaticPriority.NAME, WeightedRoundRobin.NAME,
             SlidingWindowSuccessRate.NAME, ThompsonSampling.NAME, TS_PENDING_AWARE, TS_LAMBDA);
-    public static final List<String> RESOLVERS = List.of(ScheduleResolver.NAME, NaivePoller.NAME);
+    public static final List<String> RESOLVERS = List.of(ScheduleResolver.NAME, NaivePoller.NAME, VoiAllocator.NAME,
+            VoiAllocator.URGENCY_ONLY_NAME);
+    /** Every budgeted run spends a share of what this policy spends on the same (scenario, seed). */
+    public static final String BUDGET_REFERENCE = "ts+schedule";
+    /** Routing policies a check allocator can read a posterior from. */
+    static final List<String> THOMPSON_FAMILY = List.of(ThompsonSampling.NAME, TS_PENDING_AWARE, TS_LAMBDA);
     public static final List<String> ALL = List.of("static+schedule", "wrr+schedule", "swsr+schedule",
             "ts+schedule", "ts+naive");
 
     private Policies() {}
 
-    /** One policy combination; {@code routing} may carry the {@code -elim} suffix. */
+    /**
+     * One policy combination; {@code routing} may carry the {@code -elim} suffix, and a check allocator
+     * ({@code voi}, {@code voi-u}) a budget suffix {@code @<percent>} of the reference spend (default 100,
+     * which is dropped from the name).
+     */
     public record Spec(String routing, String resolver) {
         public Spec {
             String base = routing.endsWith(EliminatingPolicy.SUFFIX)
@@ -60,9 +75,56 @@ public final class Policies {
                 throw new IllegalArgumentException("unknown routing policy " + routing + "; known: " + ROUTING
                         + ", each optionally with " + EliminatingPolicy.SUFFIX);
             }
-            if (!RESOLVERS.contains(resolver)) {
+            int at = resolver.indexOf('@');
+            String baseResolver = at < 0 ? resolver : resolver.substring(0, at);
+            if (!RESOLVERS.contains(baseResolver)) {
                 throw new IllegalArgumentException("unknown resolver " + resolver + "; known: " + RESOLVERS);
             }
+            boolean allocates = baseResolver.equals(VoiAllocator.NAME)
+                    || baseResolver.equals(VoiAllocator.URGENCY_ONLY_NAME);
+            if (at >= 0) {
+                if (!allocates) {
+                    throw new IllegalArgumentException("only check allocators take a budget: " + resolver);
+                }
+                int percent = percent(resolver.substring(at + 1));
+                resolver = percent == 100 ? baseResolver : baseResolver + "@" + percent;
+            }
+            if (allocates && !THOMPSON_FAMILY.contains(base)) {
+                throw new IllegalArgumentException("the check allocator reads a Thompson posterior; routing must be "
+                        + "one of " + THOMPSON_FAMILY + " (optionally " + EliminatingPolicy.SUFFIX + "), was " + routing);
+            }
+        }
+
+        private static int percent(String raw) {
+            try {
+                int v = Integer.parseInt(raw);
+                if (v >= 1 && v <= 1_000) {
+                    return v;
+                }
+            } catch (NumberFormatException e) {
+                // fall through
+            }
+            throw new IllegalArgumentException("budget must be a whole percent in 1..1000, was @" + raw);
+        }
+
+        /** The resolver without the budget suffix. */
+        public String baseResolver() {
+            int at = resolver.indexOf('@');
+            return at < 0 ? resolver : resolver.substring(0, at);
+        }
+
+        /** Whether a check allocator spends a budget matched to the reference (DESIGN §8.4). */
+        public boolean budgeted() {
+            return baseResolver().equals(VoiAllocator.NAME) || baseResolver().equals(VoiAllocator.URGENCY_ONLY_NAME);
+        }
+
+        /** The budget as a percent of the reference spend; 0 for unbudgeted resolvers. */
+        public int budgetPercent() {
+            if (!budgeted()) {
+                return 0;
+            }
+            int at = resolver.indexOf('@');
+            return at < 0 ? 100 : Integer.parseInt(resolver.substring(at + 1));
         }
 
         public String name() {
@@ -150,16 +212,28 @@ public final class Policies {
         }
     }
 
+    /** {@link #factory(Spec, RouterSetup, List, double, long, Consumer)} for an unbudgeted spec. */
+    public static SimRouter.Factory factory(Spec spec, RouterSetup setup, List<CusumDetector.Config> detectors,
+            double probeShare, Consumer<Instruments> created) {
+        return factory(spec, setup, detectors, probeShare, -1, created);
+    }
+
     /**
      * A simulator router factory for {@code spec} with one outage detector per entry of
      * {@code detectors}, each logging its transitions. If the spec eliminates, the first detector is the
      * one the elimination wrapper uses (with probe share {@code probeShare}); every other detector only
-     * watches. Each router it creates is handed to {@code created} with its logs.
+     * watches. A budgeted spec gets a {@link BudgetedResolver} earning {@code microCreditsPerIntent}
+     * per routed intent, whose {@link VoiAllocator} reads the routing posterior and the first detector's
+     * suspicion. Each router it creates is handed to {@code created} with its logs.
      */
     public static SimRouter.Factory factory(Spec spec, RouterSetup setup, List<CusumDetector.Config> detectors,
-            double probeShare, Consumer<Instruments> created) {
-        if (spec.eliminates() && detectors.isEmpty()) {
+            double probeShare, long microCreditsPerIntent, Consumer<Instruments> created) {
+        if ((spec.eliminates() || spec.budgeted()) && detectors.isEmpty()) {
             throw new IllegalArgumentException(spec.name() + " needs a detector configuration");
+        }
+        if (spec.budgeted() != (microCreditsPerIntent >= 0)) {
+            throw new IllegalArgumentException(spec.name() + (spec.budgeted() ? " needs a check budget"
+                    : " takes no check budget"));
         }
         List<CusumDetector.Config> configs = List.copyOf(detectors);
         return (pspIds, rngs) -> {
@@ -169,10 +243,15 @@ public final class Policies {
             List<List<HealthTransition>> logs = new ArrayList<>();
             List<HealthDetector> shadows = new ArrayList<>();
             RoutingPolicy policy = routing(spec.baseRouting(), setup, rngs);
+            RoutingPolicy unwrapped = policy;
+            CusumDetector first = null;
             for (int i = 0; i < configs.size(); i++) {
                 List<HealthTransition> log = new ArrayList<>();
                 logs.add(log);
                 CusumDetector detector = new CusumDetector(setup.psps(), setup.banks(), configs.get(i), log::add);
+                if (i == 0) {
+                    first = detector;
+                }
                 if (i == 0 && spec.eliminates()) {
                     policy = new EliminatingPolicy(policy, detector, setup.psps(), probeShare,
                             rngs.stream("router/" + spec.routing() + "/probe"));
@@ -180,7 +259,20 @@ public final class Policies {
                     shadows.add(detector);
                 }
             }
+            CusumDetector suspicion = first;
             CoreSimRouter router = new CoreSimRouter(policy, (client, scheduler) -> {
+                if (spec.budgeted()) {
+                    StatusCheckGate gate = new StatusCheckGate(setup.limits(), setup.gateBanks(), setup.peakHours(),
+                            client, StatusCheckGate.Mode.ENFORCE);
+                    VoiAllocator.Config config = spec.baseResolver().equals(VoiAllocator.NAME)
+                            ? VoiAllocator.Config.defaults()
+                            : VoiAllocator.Config.urgencyOnly();
+                    VoiAllocator allocator = new VoiAllocator(config, (SegmentPosterior) unwrapped, suspicion,
+                            setup.banks(), ResolutionSurvival.Config.defaults(), setup.limits().maxChecksPerAttempt(),
+                            rngs.stream("router/" + spec.routing() + "/voi/relevance"));
+                    return new CoreSimRouter.Resolution(new BudgetedResolver(gate, scheduler, allocator,
+                            microCreditsPerIntent, BudgetedResolver.DEFAULT_TICK_MILLIS), gate);
+                }
                 if (spec.bypassesLimits()) {
                     StatusCheckGate gate = new StatusCheckGate(setup.limits(), setup.gateBanks(), setup.peakHours(),
                             client, StatusCheckGate.Mode.BYPASS);

@@ -133,6 +133,15 @@ Greedy: pick top-scoring payments up to each bank's available tokens. Results fe
 
 **Equal-budget protocol**: the allocator is given a total check budget equal to what `ScheduleResolver` spends on the same seed and scenario (± 1%). It may spend it differently (earlier on suspicious PSPs, never on payments that will resolve via webhook anyway), but not more.
 
+Implementation choices (fixed before any run, not tuned):
+- **Budget and pacing.** Reference = `ts+schedule` on the same (scenario, seed): B checks sent over N intents (arrivals come from the world's own RNG stream, so N is the same for every policy). A run at x% earns x·B/N check credits per intent it routes, kept as integer micro-credits rounded down, so its total is at most x·B. Unspent credits carry over; a check needs one whole credit. After the run, |sent − x·B| ≤ 1% of x·B or the experiment fails; a different N also fails it.
+- **Tick and eligibility.** A tick every 1 s of simulated time while any attempt is open, idle when credits < 1. Candidates are open attempts the gate would allow now (a side-effect-free preview); greedy by score, then attempt id; a token-bucket or peak-cap refusal closes that bank for the tick. Only previewed checks are requested, so the allocator causes no deferrals.
+- **Weights.** w_u = w_v = 1; ablation `voi-u` has w_v = 0.
+- **Urgency.** U(i) = (½·[customer waiting] + ½·min(1, age_c / SLA)) × checks left in the window / cap, with age_c the age since creation and SLA = 10 min. The simulator has no customer-initiated signal, so "waiting" is age_c < SLA; live mode sets it on a customer-initiated request.
+- **P_resolved.** 1 − S(a) / S(a_last), with a the age since the pending or timeout response (as in §8.2), a_last the age at the last check sent (0 if none), and S from the allocator's own survival estimator (§8.2 defaults) per (PSP, bank, kind).
+- **Information value.** V = ΔVar · r · (1 + σ), per (PSP, method, bank). ΔVar is the expected drop in the routing posterior's Beta variance from one more observation (pending pseudo-counts included for `ts-pa`). r = P(θₚ ≥ max_q θ_q − 0.01), from 64 Monte Carlo draws per PSP on the allocator's own stream, cached per segment for 5 s. σ = min(1, CUSUM statistic of p or (p, b), whichever is larger, / h₁) from the run's first detector, which in non-`-elim` runs steers checks but never routing. V is divided by its maximum over the tick's candidates so both terms lie in [0, 1].
+- **Feeding.** A check result reaches the routing posterior, every detector and the allocator's survival estimator in the same simulator event. The allocator needs a Thompson-family routing policy.
+
 ### 8.5 Outage detection
 
 One-sided CUSUM per (PSP, bank) and per PSP on the technical-failure indicator, reference rate from a slow EWMA. Inputs include outcomes learned from status checks. Health: `HEALTHY` → `DEGRADED` (h₁) → `DOWN` (h₂). Recovery needs probe successes over a cool-down (hysteresis). `DOWN` PSPs are excluded; `DEGRADED` capped at a probe share.

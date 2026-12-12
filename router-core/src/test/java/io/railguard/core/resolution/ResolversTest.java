@@ -3,6 +3,9 @@ package io.railguard.core.resolution;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import io.railguard.core.outcome.Outcome;
+import io.railguard.core.payment.PaymentMethod;
+import io.railguard.core.posterior.ResolutionSurvival.Kind;
 import io.railguard.core.status.PeakHours;
 import io.railguard.core.status.StatusCheckGate;
 import io.railguard.core.status.StatusCheckGate.Bank;
@@ -57,7 +60,8 @@ class ResolversTest {
     }
 
     static PendingAttempt pending(long id, long created) {
-        return new PendingAttempt(id, id, "psp-a", "bank-a", created, created + 1_000);
+        return new PendingAttempt(id, id, "psp-a", "bank-a", PaymentMethod.UPI_COLLECT, Kind.PENDING, created,
+                created + 1_000);
     }
 
     @Test
@@ -83,7 +87,7 @@ class ResolversTest {
                 ScheduleResolver.Schedule.defaults());
         resolver.onIndeterminate(pending(1, T0), T0 + 1_000);
         scheduler.runUntil(T0 + 100_000);
-        resolver.onResolved(1, scheduler.now);
+        resolver.onResolved(1, Outcome.SUCCESS, scheduler.now);
         scheduler.runUntil(T0 + 3 * 3_600_000L);
 
         assertThat(checks).hasSize(1);
@@ -93,7 +97,8 @@ class ResolversTest {
     void timedOutAttemptsAreCheckedFromCreationNotResponse() {
         ScheduleResolver resolver = new ScheduleResolver(gate(Mode.ENFORCE, 100), scheduler, new SplittableRandom(1),
                 ScheduleResolver.Schedule.defaults());
-        resolver.onIndeterminate(new PendingAttempt(1, 1, "psp-a", "bank-a", T0, T0 + 30_000), T0 + 30_000);
+        resolver.onIndeterminate(new PendingAttempt(1, 1, "psp-a", "bank-a",
+                PaymentMethod.UPI_COLLECT, Kind.TIMEOUT, T0, T0 + 30_000), T0 + 30_000);
         scheduler.runUntil(T0 + 100_000);
 
         assertThat(checks).containsExactly(new Check(T0 + 90_000, 1));
@@ -134,7 +139,7 @@ class ResolversTest {
         NaivePoller poller = NaivePoller.everyTenSeconds(gate, scheduler);
         poller.onIndeterminate(pending(1, T0), T0 + 1_000);
         scheduler.runUntil(T0 + 61_000);
-        poller.onResolved(1, scheduler.now);
+        poller.onResolved(1, Outcome.SUCCESS, scheduler.now);
         scheduler.runUntil(T0 + 3_600_000);
 
         assertThat(checks).extracting(Check::time)

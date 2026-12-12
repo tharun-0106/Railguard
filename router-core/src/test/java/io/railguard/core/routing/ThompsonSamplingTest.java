@@ -282,4 +282,21 @@ class ThompsonSamplingTest {
                     .isEqualTo(expected);
         }
     }
+
+    @Test
+    void segmentPosteriorIsThePosteriorRoutingSamplesFrom() {
+        ThompsonSampling ts = ts(5);
+        feed(ts, "psp-a", PaymentMethod.UPI_INTENT, "bank-a", 40, 9, T0);
+        feed(ts, "psp-b", PaymentMethod.UPI_INTENT, "bank-b", 7, 3, T0);
+        SegmentPosterior view = ts;
+        assertThat(view.psps()).isEqualTo(PSPS);
+        for (String bank : List.of("bank-a", "bank-b", "bank-unknown")) {
+            double[] a = new double[PSPS.size()];
+            double[] b = new double[PSPS.size()];
+            view.posterior(PaymentMethod.UPI_INTENT, bank, T0 + 60_000, a, b);
+            for (int p = 0; p < PSPS.size(); p++) {
+                assertThat(a[p] / (a[p] + b[p])).isEqualTo(mean(ts, p, PaymentMethod.UPI_INTENT, bank, T0 + 60_000));
+            }
+        }
+    }
 }

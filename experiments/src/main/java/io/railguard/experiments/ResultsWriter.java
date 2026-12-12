@@ -51,7 +51,7 @@ public final class ResultsWriter {
                 + "incident_intents,incident_successes,gmv_paise,status_checks,indeterminate,peak_calls_per_second,"
                 + "status_api_refused,ttr_eligible,ttr_p50_ms,ttr_p90_ms,resolved_within_10min,npci_violations,"
                 + "other_violations,gate_deferrals,detectable_incidents,detected_incidents,detection_delay_sum_ms,"
-                + "recovery_sum_ms,false_alarms,results_sha256\n");
+                + "recovery_sum_ms,false_alarms,budget_checks,results_sha256\n");
         for (RunSummary r : runs) {
             b.append(String.join(",", r.set(), r.scenario(), r.policy(), Long.toString(r.seed()),
                     Boolean.toString(r.bypassesLimits()), Long.toString(r.intents()), Long.toString(r.successes()),
@@ -63,7 +63,7 @@ public final class ResultsWriter {
                     Long.toString(r.otherViolations()), Long.toString(r.gateDeferrals()),
                     Integer.toString(r.detection().detectable()), Integer.toString(r.detection().detected()),
                     Long.toString(r.detection().delaySumMs()), Long.toString(r.detection().recoverySumMs()),
-                    Integer.toString(r.detection().falseAlarms()), r.resultsSha256()))
+                    Integer.toString(r.detection().falseAlarms()), num(r.budgetChecks()), r.resultsSha256()))
                     .append('\n');
         }
         return b.toString();
@@ -97,6 +97,8 @@ public final class ResultsWriter {
             case "baselines" -> "Baselines";
             case "pending-aware" -> "Pending-aware posterior";
             case "detection" -> "Outage detection and elimination";
+            case "allocator" -> "VOI status-check allocator";
+            case "allocator-limits" -> "VOI allocator: NPCI limits and budget curve";
             default -> Character.toUpperCase(report.charAt(0)) + report.substring(1).replace('-', ' ');
         };
         return what + " on " + set + " scenarios";
@@ -212,6 +214,13 @@ public final class ResultsWriter {
                     .append(" |\n");
         }
         b.append('\n');
+        if (AllocatorReport.applies(policies)) {
+            b.append(AllocatorReport.markdown(label, set, scenarios, policies, runs, seeds, chartDir));
+        }
+        if (policies.size() > Charts.MAX_SERIES) {
+            b.append(String.format(Locale.ROOT, "Per-scenario charts below show the first %d policies listed.%n%n",
+                    Charts.MAX_SERIES));
+        }
 
         for (Scenario s : scenarios) {
             b.append("### ").append(s.name()).append("\n\n");

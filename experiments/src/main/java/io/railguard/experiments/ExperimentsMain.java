@@ -27,7 +27,10 @@ public final class ExperimentsMain {
                                [--out <dir>] [--detector <file>]
               routing: static, wrr, swsr, ts, ts-pa (pending-aware), ts-lambda (λ-penalty ablation);
                        add -elim for outage elimination, e.g. ts-elim
-              resolver: schedule, naive (bypasses NPCI limits)
+              resolver: schedule, naive (bypasses NPCI limits), voi (value-of-information check allocator),
+                        voi-u (urgency-only ablation); voi and voi-u need ts, ts-pa or ts-lambda routing and spend
+                        a budget equal to ts+schedule's checks on the same scenario and seed (ts+schedule must be
+                        listed); add @<percent> to scale it, e.g. ts-pa+voi@75
               --only runs just the named scenarios of the set; --report names the outputs (default baselines)
               --intents overrides each scenario's expected intents (quick runs)
               --detector is the frozen outage-detector config (default config/detector.yaml); every run reads it
@@ -111,6 +114,10 @@ public final class ExperimentsMain {
         ResultsWriter.write(out1.resolve("results").resolve(label + "-summary.csv"),
                 ResultsWriter.summaryCsv(outcome.scenarios(), policies, outcome.runs()));
         Charts.write(out1.resolve("charts"), label, options.set(), outcome.scenarios(), policies, outcome.runs());
+        if (AllocatorReport.applies(policies)) {
+            AllocatorReport.charts(out1.resolve("charts"), label, options.set(), outcome.scenarios(), policies,
+                    outcome.runs(), options.seedCount());
+        }
         String section = ResultsWriter.markdown(label, ResultsWriter.title(options.report(), options.set()),
                 command(options), options.set(), outcome.scenarios(), policies, outcome.runs(), options.seedCount(),
                 "charts", detector);

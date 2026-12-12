@@ -231,4 +231,25 @@ class CusumDetectorTest {
         assertThat(c.recoveryThreshold()).isEqualTo(3);
         assertThat(c.cooldownMillis()).isEqualTo(300_000);
     }
+
+    @Test
+    void suspicionIsTheAlarmStatisticRelativeToTheThresholdCappedAtOne() {
+        CusumDetector d = detector();
+        assertThat(d.suspicion("psp-a", "bank-a")).isZero();
+        assertThat(d.suspicion("unknown", "bank-a")).isZero();
+
+        d.observe(response(T0, 1, "psp-a", "bank-a", TECH));
+        double one = d.suspicion("psp-a", "bank-a");
+        assertThat(one).isGreaterThan(0).isLessThan(1);
+        assertThat(d.suspicion("psp-a", "bank-b")).as("the PSP key counts for every bank").isEqualTo(one);
+        assertThat(d.suspicion("psp-b", "bank-a")).isZero();
+
+        d.observe(response(T0 + 1, 2, "psp-a", "bank-a", TECH));
+        assertThat(d.suspicion("psp-a", "bank-a")).isGreaterThan(one);
+
+        for (int i = 3; i < 100; i++) {
+            d.observe(response(T0 + i, i, "psp-a", "bank-a", TECH));
+        }
+        assertThat(d.suspicion("psp-a", "bank-a")).isEqualTo(1);
+    }
 }

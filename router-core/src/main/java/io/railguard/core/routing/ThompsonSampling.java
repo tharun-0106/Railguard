@@ -39,7 +39,7 @@ import java.util.SplittableRandom;
  * argmax of their draws, uniform exploration among them, propensity from their draws only. Every PSP
  * is still drawn, so the random streams advance the same way whatever the restriction.
  */
-public final class ThompsonSampling implements RoutingPolicy {
+public final class ThompsonSampling implements RoutingPolicy, SegmentPosterior {
 
     public static final String NAME = "ts";
 
@@ -209,6 +209,23 @@ public final class ThompsonSampling implements RoutingPolicy {
         }
         return new Decision(name, candidates, psps.get(allowed[chosen]), propensity,
                 explore ? "explore" : "highest posterior draw");
+    }
+
+    @Override
+    public List<String> psps() {
+        return psps;
+    }
+
+    @Override
+    public void posterior(PaymentMethod method, String bank, long nowMillis, double[] alpha, double[] beta) {
+        if (alpha.length < psps.size() || beta.length < psps.size()) {
+            throw new IllegalArgumentException("need one slot per PSP");
+        }
+        int m = method.ordinal();
+        Integer b = bankIndex.get(bank);
+        for (int p = 0; p < psps.size(); p++) {
+            posterior(p, m, b, nowMillis, alpha, beta);
+        }
     }
 
     /** Posterior Beta(alpha, beta) of PSP p for method m and bank b (null: unknown bank), at {@code now}. */

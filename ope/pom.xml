@@ -16,6 +16,11 @@
     <description>Off-policy estimators and censoring correction. Pure Java, no I/O.</description>
 
     <dependencies>
+        <!-- Pure router-core types (context, outcomes, survival estimator); no Spring, simulator or I/O. -->
+        <dependency>
+            <groupId>io.railguard</groupId>
+            <artifactId>router-core</artifactId>
+        </dependency>
         <dependency>
             <groupId>com.tngtech.archunit</groupId>
             <artifactId>archunit</artifactId>

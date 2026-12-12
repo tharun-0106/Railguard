@@ -101,6 +101,7 @@ public final class ResultsWriter {
             case "allocator" -> "VOI status-check allocator";
             case "allocator-limits" -> "VOI allocator: NPCI limits and budget curve";
             case "feedback-cost" -> "Feedback-cost-aware routing and cascade";
+            case "ope" -> "Off-policy evaluation with pending outcomes";
             default -> Character.toUpperCase(report.charAt(0)) + report.substring(1).replace('-', ' ');
         };
         return what + " on " + set + " scenarios";
@@ -110,6 +111,13 @@ public final class ResultsWriter {
     static String markdown(String label, String title, String command, String set, List<Scenario> scenarios,
             List<Policies.Spec> policies, List<RunSummary> runs, int seeds, String chartDir,
             DetectorSettings detector) {
+        return markdown(label, title, command, set, scenarios, policies, runs, seeds, chartDir, detector, "");
+    }
+
+    /** As above, with {@code extra} (e.g. the off-policy evaluation part) before the per-scenario tables. */
+    static String markdown(String label, String title, String command, String set, List<Scenario> scenarios,
+            List<Policies.Spec> policies, List<RunSummary> runs, int seeds, String chartDir,
+            DetectorSettings detector, String extra) {
         StringBuilder b = new StringBuilder();
         b.append("<!-- BEGIN GENERATED ").append(label).append(" -->\n");
         b.append("## ").append(title).append("\n\n");
@@ -228,6 +236,7 @@ public final class ResultsWriter {
         if (FeedbackCostReport.applies(policies)) {
             b.append(FeedbackCostReport.markdown(label, scenarios, policies, runs, seeds, chartDir));
         }
+        b.append(extra);
         if (policies.size() > Charts.MAX_SERIES) {
             b.append(String.format(Locale.ROOT, "Per-scenario charts below show the first %d policies listed.%n%n",
                     Charts.MAX_SERIES));

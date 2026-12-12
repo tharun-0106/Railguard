@@ -22,7 +22,7 @@ public final class ExperimentsMain {
     static final String USAGE = """
             usage: experiments [--set train|holdout] [--policies all|<routing>+<resolver>[+cascade],...] [--seeds N]
                                [--only <scenario>,...] [--report <name>] [--intents N] [--threads N]
-                               [--scenarios <dir>] [--out <dir>] [--detector <file>] [--help]
+                               [--scenarios <dir>] [--out <dir>] [--detector <file>] [--ope-log <policy>] [--help]
                    experiments --set train --tune [--seeds N] [--intents N] [--threads N] [--scenarios <dir>]
                                [--out <dir>] [--detector <file>]
               routing: static, wrr, swsr, ts, ts-pa (pending-aware), ts-lambda (λ-penalty ablation);
@@ -37,6 +37,8 @@ public final class ExperimentsMain {
               --intents overrides each scenario's expected intents (quick runs)
               --detector is the frozen outage-detector config (default config/detector.yaml); every run reads it
               --tune (train only) tunes the detector thresholds and writes that file (default 20 seeds, 200000 intents)
+              --ope-log names the logging policy for off-policy evaluation (one of --policies, one attempt per
+                        intent); every other policy must be static or wrr routing and is a target run online
             """;
 
     /**
@@ -44,7 +46,7 @@ public final class ExperimentsMain {
      * intents, or the tuning defaults); {@code only} empty runs every scenario.
      */
     record Options(String set, String policies, int seeds, long intents, int threads, Path scenarios, Path out,
-            List<String> only, String report, boolean help, boolean tune, Path detector) {
+            List<String> only, String report, boolean help, boolean tune, Path detector, String opeLog) {
 
         int seedCount() {
             return seeds > 0 ? seeds : tune ? Tuning.DEFAULT_SEEDS : 1;
@@ -67,9 +69,14 @@ public final class ExperimentsMain {
     static int run(String[] args, PrintStream out, PrintStream err) {
         Options options;
         List<Policies.Spec> policies;
+        Policies.Spec opeLog;
         try {
             options = parse(List.of(args));
             policies = Policies.parseList(options.policies());
+            opeLog = options.opeLog() == null ? null : Policies.parse(options.opeLog());
+            if (opeLog != null) {
+                ExperimentRunner.Ope.of(opeLog, policies);
+            }
         } catch (IllegalArgumentException e) {
             err.println("error: " + e.getMessage());
             err.print(USAGE);
@@ -90,7 +97,7 @@ public final class ExperimentsMain {
             return 2;
         }
         ExperimentRunner.Config config = new ExperimentRunner.Config(options.set(), policies, options.seedCount(),
-                options.intentCount(), options.threads(), options.scenarios(), options.only(), detector);
+                options.intentCount(), options.threads(), options.scenarios(), options.only(), detector, opeLog);
         out.printf(Locale.ROOT, "experiments: set %s, policies %s, seeds 1..%d, %s, %d threads, detector %s%n",
                 options.set(), policies.stream().map(Policies.Spec::name).toList(), options.seedCount(),
                 options.intents() > 0 ? options.intents() + " intents per run" : "scenario intents", options.threads(),
@@ -124,9 +131,19 @@ public final class ExperimentsMain {
             FeedbackCostReport.charts(out1.resolve("charts"), label, options.set(), outcome.scenarios(), policies,
                     outcome.runs(), options.seedCount());
         }
+        String opeSection = "";
+        if (opeLog != null) {
+            ExperimentRunner.Ope ope = ExperimentRunner.Ope.of(opeLog, policies);
+            ResultsWriter.write(out1.resolve("results").resolve(label + "-ope.csv"),
+                    OpeReport.csv(outcome.scenarios(), ope, outcome.ope(), options.seedCount()));
+            OpeReport.charts(out1.resolve("charts"), label, options.set(), outcome.scenarios(), ope, outcome.ope(),
+                    options.seedCount());
+            opeSection = OpeReport.markdown(label, outcome.scenarios(), ope, outcome.ope(), options.seedCount(),
+                    "charts");
+        }
         String section = ResultsWriter.markdown(label, ResultsWriter.title(options.report(), options.set()),
                 command(options), options.set(), outcome.scenarios(), policies, outcome.runs(), options.seedCount(),
-                "charts", detector);
+                "charts", detector, opeSection);
         Path results = out1.resolve("RESULTS.md");
         ResultsWriter.write(results, ResultsWriter.replaceSection(ResultsWriter.read(results), label, section));
 
@@ -196,6 +213,9 @@ public final class ExperimentsMain {
         if (o.intents() > 0) {
             b.append(" --intents ").append(o.intents());
         }
+        if (o.opeLog() != null) {
+            b.append(" --ope-log ").append(o.opeLog());
+        }
         return b.toString();
     }
 
@@ -213,6 +233,7 @@ public final class ExperimentsMain {
         Path out = Path.of("docs");
         List<String> only = List.of();
         String report = DEFAULT_REPORT;
+        String opeLog = null;
         boolean help = false;
         List<String> rest = new ArrayList<>(args);
         while (!rest.isEmpty()) {
@@ -251,6 +272,10 @@ public final class ExperimentsMain {
                 }
                 case "--tune" -> tune = true;
                 case "--detector" -> detector = Path.of(value(flag, rest));
+                case "--ope-log" -> {
+                    onlyOrReportGiven = true;
+                    opeLog = value(flag, rest);
+                }
                 case "--help", "-h" -> help = true;
                 default -> throw new IllegalArgumentException("unknown argument " + flag);
             }
@@ -261,10 +286,10 @@ public final class ExperimentsMain {
         }
         if (tune && (policiesGiven || onlyOrReportGiven)) {
             throw new IllegalArgumentException("--tune always runs " + Tuning.POLICY
-                    + " on every train scenario; drop --policies, --only and --report");
+                    + " on every train scenario; drop --policies, --only, --report and --ope-log");
         }
         return new Options(set, policies, seeds, intents, threads, scenarios, out, only, report, help, tune,
-                detector);
+                detector, opeLog);
     }
 
     private static long number(String flag, String raw, long min, long max) {

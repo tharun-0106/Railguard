@@ -11,6 +11,7 @@ import io.railguard.core.resolution.BudgetedResolver;
 import io.railguard.core.resolution.NaivePoller;
 import io.railguard.core.resolution.ScheduleResolver;
 import io.railguard.core.resolution.VoiAllocator;
+import io.railguard.core.routing.ActionProbabilities;
 import io.railguard.core.routing.CheckCostEstimator;
 import io.railguard.core.routing.EliminatingPolicy;
 import io.railguard.core.routing.RoutingPolicy;
@@ -31,6 +32,7 @@ import java.util.Comparator;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.SplittableRandom;
 import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -352,6 +354,30 @@ public final class Policies {
      * draws from its family's random streams, so at κ = 0 it decides exactly like the family and every
      * κ of a sweep shares common random numbers.
      */
+    /** Whether {@code spec}'s routing is stationary and can be an off-policy evaluation target. */
+    public static boolean hasActionProbabilities(Spec spec) {
+        String family = spec.routingFamily();
+        return (family.equals(StaticPriority.NAME) || family.equals(WeightedRoundRobin.NAME))
+                && !spec.eliminates() && !spec.cascade() && !spec.budgeted();
+    }
+
+    /**
+     * The full action distribution of a stationary routing spec ({@code static}, {@code wrr}), built
+     * exactly as {@link #routing} builds the policy for its runs. Reading it draws no random numbers;
+     * the stream given to {@code wrr} is never used.
+     */
+    public static ActionProbabilities actionProbabilities(Spec spec, RouterSetup setup) {
+        if (!hasActionProbabilities(spec)) {
+            throw new IllegalArgumentException(spec.name() + " has no fixed action distribution: off-policy "
+                    + "targets must be static or wrr routing without -elim, +cascade or a check budget");
+        }
+        return switch (spec.routingFamily()) {
+            case StaticPriority.NAME -> new StaticPriority(setup.byFee());
+            default -> new WeightedRoundRobin(setup.psps(), WeightedRoundRobin.inverseFeeWeights(setup.feesPaise()),
+                    new SplittableRandom(0));
+        };
+    }
+
     static RoutingPolicy routing(Spec spec, RouterSetup setup, Rngs rngs, CheckCostEstimator costs) {
         String name = spec.baseRouting();
         double kappa = spec.kappa();

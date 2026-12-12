@@ -12,7 +12,8 @@ import java.util.Map;
  * <p>Intents are aggregated per (arrival minute, method, bank): arrivals, intents that eventually
  * moved money (any attempt's true outcome is success) and their GMV in paise. Indeterminate attempts
  * are kept in creation order with the time the router first learned their final outcome (webhook or
- * status check), or {@link #UNKNOWN}. Not thread-safe; one per run.
+ * status check), or {@link #UNKNOWN}. Attempts, cascaded intents and PSP fees (charged per attempt)
+ * are totals. Not thread-safe; one per run.
  */
 public final class RunMetrics {
 
@@ -38,6 +39,9 @@ public final class RunMetrics {
     private final Map<Long, Integer> indeterminateIndex = new HashMap<>(); // lookup only
 
     private long statusChecks;
+    private long attempts;
+    private long cascadedIntents;
+    private long feesPaise;
     private long cutoffMillis = Long.MIN_VALUE;
     private int[] peakCallsPerSecond = new int[0];
     private long[] callsPerBank = new long[0];
@@ -80,6 +84,19 @@ public final class RunMetrics {
         intentSucceeded[i] = true;
         successes[intentCell[i]]++;
         gmvPaise[intentCell[i]] += amountPaise;
+    }
+
+    /**
+     * An attempt was started and the PSP charges {@code feePaise} for it (fees are per attempt).
+     *
+     * @param attemptNumber 1 for the intent's first attempt; 2 counts the intent as cascaded
+     */
+    public void attemptStarted(int attemptNumber, long feePaise) {
+        attempts++;
+        feesPaise += feePaise;
+        if (attemptNumber == 2) {
+            cascadedIntents++;
+        }
     }
 
     /** An attempt answered pending or timed out. */
@@ -162,6 +179,21 @@ public final class RunMetrics {
         return statusChecks;
     }
 
+    /** Attempts started, first attempts and cascades. */
+    public long attempts() {
+        return attempts;
+    }
+
+    /** Intents that made a second attempt. */
+    public long cascadedIntents() {
+        return cascadedIntents;
+    }
+
+    /** PSP fees for every attempt started, in paise. */
+    public long feesPaise() {
+        return feesPaise;
+    }
+
     /** Time the run stopped; nothing after it was observed. */
     public long cutoffMillis() {
         return cutoffMillis;
@@ -184,7 +216,8 @@ public final class RunMetrics {
     public boolean equals(Object o) {
         return o instanceof RunMetrics r && startMillis == r.startMillis && minutes == r.minutes
                 && methods == r.methods && banks == r.banks && statusChecks == r.statusChecks
-                && cutoffMillis == r.cutoffMillis && indeterminate == r.indeterminate
+                && cutoffMillis == r.cutoffMillis && indeterminate == r.indeterminate && attempts == r.attempts
+                && cascadedIntents == r.cascadedIntents && feesPaise == r.feesPaise
                 && Arrays.equals(intents, r.intents) && Arrays.equals(successes, r.successes)
                 && Arrays.equals(gmvPaise, r.gmvPaise)
                 && Arrays.equals(indeterminateCreated, 0, indeterminate, r.indeterminateCreated, 0, indeterminate)

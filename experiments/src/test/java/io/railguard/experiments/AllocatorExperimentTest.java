@@ -288,6 +288,7 @@ class AllocatorExperimentTest {
                 r.successes(), r.incidentIntents(), r.incidentSuccesses(), r.gmvPaise(), r.statusChecks(),
                 r.indeterminate(), r.peakCallsPerSecond(), r.statusApiRefused(), r.ttrEligible(), r.ttrP50Ms(),
                 r.ttrP90Ms(), r.resolvedWithin10Min(), r.npciViolations(), r.otherViolations(), r.gateDeferrals(),
-                r.resultsSha256(), r.bucketIntents(), r.bucketSuccesses(), r.detection(), budget);
+                r.resultsSha256(), r.bucketIntents(), r.bucketSuccesses(), r.detection(), budget,
+                r.attempts(), r.cascadedIntents(), r.feesPaise());
     }
 }

@@ -239,7 +239,8 @@ final class AllocatorReport {
         Map<String, List<Policies.Spec>> families = new LinkedHashMap<>();
         for (Policies.Spec p : policies) {
             if (p.budgeted()) {
-                families.computeIfAbsent(p.routing() + "+" + p.baseResolver(), k -> new ArrayList<>()).add(p);
+                String family = p.routing() + "+" + p.baseResolver() + (p.cascade() ? "+" + Policies.CASCADE : "");
+                families.computeIfAbsent(family, k -> new ArrayList<>()).add(p);
             }
         }
         Map<String, List<Policies.Spec>> curves = new LinkedHashMap<>();

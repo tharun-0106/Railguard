@@ -115,6 +115,11 @@ Implementation choices (fixed before any run, not tuned):
 
 Thompson score for PSP p: θ̃ₚ − κ · ĉₚ, where ĉₚ is the estimated status-check cost per payment on p (pending rate × expected checks needed). κ = 0 is an ablation. Report the success-vs-budget trade-off curve over κ.
 
+Implementation choices (approved before any run, not tuned):
+- **Estimate.** ĉ(p, b) = r̂(p, b) · k̂(p) for the payment's payer bank b. r̂ is the decayed share of p's responses that were pending or timed out (15-min half-life, as Thompson sampling's counts); the PSP level has a prior of 2% worth 50 responses and the (PSP, bank) level shrinks toward it with weight 10. k̂ is the decayed number of status checks sent for p's attempts per indeterminate response of p (60-min half-life, as the survival curves), with a prior of 1 check worth 20 attempts. It learns only from responses and from the checks actually sent to the status API.
+- **Scoring.** The penalty is subtracted from the decision draws and from the Monte Carlo propensity draws, so the logged propensity is that of the penalised argmax; candidate scores are the penalised draws. The posterior the allocator reads is not penalised.
+- **Sweep.** κ ∈ {0, 0.1, 0.25, 0.5, 1, 2} on `ts-pa` (policy names `ts-pa-k<κ>`), with the `schedule` resolver so the check count is an outcome, each with and without cascade. A κ variant draws its family's random numbers, so κ = 0 decides exactly like `ts-pa`. The full sweep is reported; no κ is selected from holdout results.
+
 ### 8.4 Value-of-information check allocator (C1)
 
 Every tick (e.g. 1 s simulated), for each bank b with available tokens, choose which eligible pending payments to check. Eligible = allowed by the gate now.
@@ -157,6 +162,13 @@ Implementation choices (approved before any run):
 ### 8.6 Cascade
 
 Attempt states per intent: `CREATED → ATTEMPTING(psp, n) → SUCCEEDED | FAILED_DEFINITE | INDETERMINATE → SUCCEEDED | FAILED_DEFINITE`. Business decline ⇒ stop. Technical decline ⇒ next-best untried PSP, up to `maxAttempts` (default 2) and the user's time budget. Indeterminate ⇒ never cascade; hand to resolver. Idempotency key per attempt = f(intent id, attempt n). Decline codes mapped once in `DeclineCodes.java`, shared with the simulator.
+
+Implementation choices (approved before any run, not tuned):
+- **User's time budget.** A cascade starts only if the technical decline arrives within 60 s of the intent's first attempt.
+- **Indeterminate.** An intent whose attempt went pending or timed out never cascades, even if the resolver later learns that attempt was a technical decline: the resolution ends the intent.
+- **Guard.** `IntentCascade` refuses to start an attempt unless the intent is new or the previous attempt was a technical decline the rules let cascade. The cascade is routed by the policy restricted to the untried PSPs, so its logged propensity is the restricted one.
+- **Idempotency key.** `<intentId>-<n>`.
+- **Experiments.** Cascading is opt-in (`+cascade` policy suffix), so earlier results stay byte-identical. Fees are charged per attempt, so a cascade pays two fees. A budgeted resolver earns check credit on first attempts only.
 
 ## 9. Off-policy evaluation (ope) (C3)
 

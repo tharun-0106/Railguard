@@ -196,6 +196,28 @@ class ExperimentsMainTest {
     }
 
     @Test
+    void feedbackCostReportHasTradeoffTablesAndCharts(@TempDir Path outDir) throws IOException {
+        assertThat(run("--set", "holdout", "--policies",
+                "ts-pa+schedule,ts-pa-k1+schedule,ts-pa+schedule+cascade,ts-pa-k1+schedule+cascade",
+                "--report", "feedback-cost", "--seeds", "2", "--intents", "15000", "--scenarios", scenarios.toString(),
+                "--out", outDir.toString(), "--detector", detector.toString()))
+                .as(err.toString(StandardCharsets.UTF_8)).isZero();
+
+        String section = Files.readString(outDir.resolve("RESULTS.md"));
+        assertThat(section).contains("## Feedback-cost-aware routing and cascade on holdout scenarios",
+                "### Trade-off: success vs status checks vs fees", "### Paired differences vs `ts-pa+schedule`",
+                "### Trade-off on `pending_surge`", "| `ts-pa-k1+schedule+cascade` | 1 | yes |",
+                "| `ts-pa+schedule` | — | no |", "Policies ending in `+cascade`",
+                "charts/feedback-cost-holdout-tradeoff-checks.png", "Pending-aware variants");
+        assertThat(section).doesNotContain("no cascade yet", "NaN");
+        assertThat(outDir.resolve("charts").resolve("feedback-cost-holdout-tradeoff-checks.png")).isNotEmptyFile();
+        assertThat(outDir.resolve("charts").resolve("feedback-cost-holdout-tradeoff-fees.png")).isNotEmptyFile();
+        List<String> runs = Files.readAllLines(outDir.resolve("results").resolve("feedback-cost-holdout-runs.csv"));
+        assertThat(runs.getFirst()).contains(",attempts,cascaded_intents,fees_paise,results_sha256");
+        assertThat(runs).hasSize(1 + 4 * 2);
+    }
+
+    @Test
     void aMissingFrozenDetectorConfigAsksForTheTuningRun(@TempDir Path outDir) {
         assertThat(run("--set", "holdout", "--scenarios", scenarios.toString(), "--out", outDir.toString(),
                 "--detector", outDir.resolve("none.yaml").toString())).isEqualTo(2);

@@ -1,5 +1,6 @@
 package io.railguard.experiments;
 
+import io.railguard.core.cascade.CascadeRules;
 import io.railguard.core.health.CusumDetector;
 import io.railguard.core.health.HealthDetector;
 import io.railguard.core.health.HealthTransition;
@@ -10,6 +11,7 @@ import io.railguard.core.resolution.BudgetedResolver;
 import io.railguard.core.resolution.NaivePoller;
 import io.railguard.core.resolution.ScheduleResolver;
 import io.railguard.core.resolution.VoiAllocator;
+import io.railguard.core.routing.CheckCostEstimator;
 import io.railguard.core.routing.EliminatingPolicy;
 import io.railguard.core.routing.RoutingPolicy;
 import io.railguard.core.routing.SegmentPosterior;
@@ -30,6 +32,8 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.function.Consumer;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.IntStream;
 
 /**
@@ -40,7 +44,10 @@ import java.util.stream.IntStream;
  * wrapped in outage elimination (DESIGN §8.5) by adding {@code -elim} to its name, e.g.
  * {@code ts-elim+schedule}. The check allocators ({@code voi}, and the urgency-only ablation
  * {@code voi-u}) need Thompson-family routing and spend a budget matched to {@link #BUDGET_REFERENCE}
- * on the same (scenario, seed), optionally scaled: {@code ts-pa+voi@75}.
+ * on the same (scenario, seed), optionally scaled: {@code ts-pa+voi@75}. Thompson-family routing
+ * can add the feedback-cost term κ · ĉₚ (DESIGN §8.3) with {@code -k<κ>}, e.g. {@code ts-pa-k0.25}, and
+ * any combination can cascade technical declines (DESIGN §8.6) with a third part,
+ * {@code ts-pa+schedule+cascade}.
  */
 public final class Policies {
 
@@ -61,19 +68,41 @@ public final class Policies {
 
     private Policies() {}
 
+    /** Name suffix of a feedback-cost-aware routing policy: {@code -k<κ>}, e.g. {@code ts-pa-k0.25}. */
+    public static final String KAPPA_SUFFIX = "-k";
+    /** Optional third part of a policy name: technical declines cascade to an untried PSP (DESIGN §8.6). */
+    public static final String CASCADE = "cascade";
+    private static final Pattern KAPPA = Pattern.compile("(.+)-k(\\d+(?:\\.\\d+)?)");
+
     /**
-     * One policy combination; {@code routing} may carry the {@code -elim} suffix, and a check allocator
-     * ({@code voi}, {@code voi-u}) a budget suffix {@code @<percent>} of the reference spend (default 100,
-     * which is dropped from the name).
+     * One policy combination; {@code routing} may carry a feedback-cost suffix {@code -k<κ>} (Thompson
+     * family only, DESIGN §8.3) and then the {@code -elim} suffix, and a check allocator ({@code voi},
+     * {@code voi-u}) a budget suffix {@code @<percent>} of the reference spend (default 100, which is
+     * dropped from the name). With {@code cascade}, a technical decline cascades to an untried PSP under
+     * {@link CascadeRules#defaults()}; otherwise every intent gets one attempt.
      */
-    public record Spec(String routing, String resolver) {
+    public record Spec(String routing, String resolver, boolean cascade) {
         public Spec {
             String base = routing.endsWith(EliminatingPolicy.SUFFIX)
                     ? routing.substring(0, routing.length() - EliminatingPolicy.SUFFIX.length())
                     : routing;
-            if (!ROUTING.contains(base)) {
+            String family = base;
+            Matcher k = KAPPA.matcher(base);
+            if (k.matches()) {
+                family = k.group(1);
+                double kappa = Double.parseDouble(k.group(2));
+                if (kappa > 100) {
+                    throw new IllegalArgumentException("κ must be at most 100, was " + routing);
+                }
+                if (!THOMPSON_FAMILY.contains(family)) {
+                    throw new IllegalArgumentException("the feedback-cost term " + KAPPA_SUFFIX + "<κ> needs "
+                            + "Thompson-family routing, one of " + THOMPSON_FAMILY + "; was " + routing);
+                }
+            }
+            if (!ROUTING.contains(family)) {
                 throw new IllegalArgumentException("unknown routing policy " + routing + "; known: " + ROUTING
-                        + ", each optionally with " + EliminatingPolicy.SUFFIX);
+                        + ", Thompson family optionally with " + KAPPA_SUFFIX + "<κ>, each optionally with "
+                        + EliminatingPolicy.SUFFIX);
             }
             int at = resolver.indexOf('@');
             String baseResolver = at < 0 ? resolver : resolver.substring(0, at);
@@ -89,10 +118,15 @@ public final class Policies {
                 int percent = percent(resolver.substring(at + 1));
                 resolver = percent == 100 ? baseResolver : baseResolver + "@" + percent;
             }
-            if (allocates && !THOMPSON_FAMILY.contains(base)) {
+            if (allocates && !THOMPSON_FAMILY.contains(family)) {
                 throw new IllegalArgumentException("the check allocator reads a Thompson posterior; routing must be "
                         + "one of " + THOMPSON_FAMILY + " (optionally " + EliminatingPolicy.SUFFIX + "), was " + routing);
             }
+        }
+
+        /** A combination with one attempt per intent (no cascade). */
+        public Spec(String routing, String resolver) {
+            this(routing, resolver, false);
         }
 
         private static int percent(String raw) {
@@ -128,7 +162,7 @@ public final class Policies {
         }
 
         public String name() {
-            return routing + "+" + resolver;
+            return routing + "+" + resolver + (cascade ? "+" + CASCADE : "");
         }
 
         /** Whether routing is wrapped in outage elimination. */
@@ -136,10 +170,27 @@ public final class Policies {
             return routing.endsWith(EliminatingPolicy.SUFFIX);
         }
 
-        /** The routing policy without the elimination suffix. */
+        /** The routing policy without the elimination suffix (κ suffix kept): the name its decisions carry. */
         public String baseRouting() {
             return eliminates() ? routing.substring(0, routing.length() - EliminatingPolicy.SUFFIX.length())
                     : routing;
+        }
+
+        /** The routing policy without the elimination and κ suffixes, e.g. {@code ts-pa}. */
+        public String routingFamily() {
+            Matcher k = KAPPA.matcher(baseRouting());
+            return k.matches() ? k.group(1) : baseRouting();
+        }
+
+        /** Whether routing has the feedback-cost term (DESIGN §8.3), even with κ = 0. */
+        public boolean feedbackCost() {
+            return KAPPA.matcher(baseRouting()).matches();
+        }
+
+        /** κ of the feedback-cost term; 0 without one. */
+        public double kappa() {
+            Matcher k = KAPPA.matcher(baseRouting());
+            return k.matches() ? Double.parseDouble(k.group(2)) : 0;
         }
 
         /** Whether it ignores NPCI limits (its R4/R5 violations are reported, not failures). */
@@ -150,10 +201,14 @@ public final class Policies {
 
     public static Spec parse(String name) {
         String[] parts = name.split("\\+", -1);
-        if (parts.length != 2) {
-            throw new IllegalArgumentException("policy must be <routing>+<resolver>, was " + name);
+        if (parts.length == 3 && !parts[2].trim().equals(CASCADE)) {
+            throw new IllegalArgumentException("the optional third part of a policy must be " + CASCADE + ", was "
+                    + name);
         }
-        return new Spec(parts[0].trim(), parts[1].trim());
+        if (parts.length != 2 && parts.length != 3) {
+            throw new IllegalArgumentException("policy must be <routing>+<resolver>[+" + CASCADE + "], was " + name);
+        }
+        return new Spec(parts[0].trim(), parts[1].trim(), parts.length == 3);
     }
 
     /** {@code all}, or a comma-separated list of {@code <routing>+<resolver>}; duplicates dropped, order kept. */
@@ -242,7 +297,10 @@ public final class Policies {
             }
             List<List<HealthTransition>> logs = new ArrayList<>();
             List<HealthDetector> shadows = new ArrayList<>();
-            RoutingPolicy policy = routing(spec.baseRouting(), setup, rngs);
+            CheckCostEstimator costs = spec.feedbackCost()
+                    ? new CheckCostEstimator(setup.psps(), setup.banks(), CheckCostEstimator.Config.defaults())
+                    : null;
+            RoutingPolicy policy = routing(spec, setup, rngs, costs);
             RoutingPolicy unwrapped = policy;
             CusumDetector first = null;
             for (int i = 0; i < configs.size(); i++) {
@@ -282,39 +340,47 @@ public final class Policies {
                         client, StatusCheckGate.Mode.ENFORCE);
                 return new CoreSimRouter.Resolution(new ScheduleResolver(gate, scheduler,
                         rngs.stream("router/schedule/jitter"), ScheduleResolver.Schedule.defaults()), gate);
-            }, shadows);
+            }, shadows, spec.cascade() ? new CoreSimRouter.Cascading(setup.psps(), CascadeRules.defaults()) : null,
+                    costs);
             created.accept(new Instruments(router, logs));
             return router;
         };
     }
 
-    static RoutingPolicy routing(String name, RouterSetup setup, Rngs rngs) {
-        return switch (name) {
+    /**
+     * The routing policy of {@code spec}, without elimination. A feedback-cost variant ({@code -k<κ>})
+     * draws from its family's random streams, so at κ = 0 it decides exactly like the family and every
+     * κ of a sweep shares common random numbers.
+     */
+    static RoutingPolicy routing(Spec spec, RouterSetup setup, Rngs rngs, CheckCostEstimator costs) {
+        String name = spec.baseRouting();
+        double kappa = spec.kappa();
+        return switch (spec.routingFamily()) {
             case StaticPriority.NAME -> new StaticPriority(setup.byFee());
             case WeightedRoundRobin.NAME -> new WeightedRoundRobin(setup.psps(),
                     WeightedRoundRobin.inverseFeeWeights(setup.feesPaise()), rngs.stream("router/wrr"));
             case SlidingWindowSuccessRate.NAME ->
                     SlidingWindowSuccessRate.withDefaults(setup.psps(), rngs.stream("router/swsr"));
             case ThompsonSampling.NAME -> new ThompsonSampling(setup.psps(), setup.banks(),
-                    ThompsonSampling.Config.defaults(), rngs.stream("router/ts/decision"),
+                    ThompsonSampling.Config.defaults(), name, null, costs, kappa, rngs.stream("router/ts/decision"),
                     rngs.stream("router/ts/explore"), rngs.stream("router/ts/propensity"));
             case TS_PENDING_AWARE -> {
                 ThompsonSampling.Config ts = ThompsonSampling.Config.defaults();
-                yield new ThompsonSampling(setup.psps(), setup.banks(), ts, TS_PENDING_AWARE,
+                yield new ThompsonSampling(setup.psps(), setup.banks(), ts, name,
                         new FractionalImputation(setup.psps(), setup.banks(), ts.halfLifeMillis(),
                                 FractionalImputation.Config.defaults()),
-                        rngs.stream("router/ts-pa/decision"), rngs.stream("router/ts-pa/explore"),
+                        costs, kappa, rngs.stream("router/ts-pa/decision"), rngs.stream("router/ts-pa/explore"),
                         rngs.stream("router/ts-pa/propensity"));
             }
             case TS_LAMBDA -> {
                 ThompsonSampling.Config ts = ThompsonSampling.Config.defaults();
-                yield new ThompsonSampling(setup.psps(), setup.banks(), ts, TS_LAMBDA,
+                yield new ThompsonSampling(setup.psps(), setup.banks(), ts, name,
                         new LambdaPenalty(setup.psps(), setup.banks(), ts.halfLifeMillis(),
                                 LambdaPenalty.Config.defaults()),
-                        rngs.stream("router/ts-lambda/decision"), rngs.stream("router/ts-lambda/explore"),
+                        costs, kappa, rngs.stream("router/ts-lambda/decision"), rngs.stream("router/ts-lambda/explore"),
                         rngs.stream("router/ts-lambda/propensity"));
             }
-            default -> throw new IllegalArgumentException("unknown routing policy " + name);
+            default -> throw new IllegalArgumentException("unknown routing policy " + spec.routing());
         };
     }
 }

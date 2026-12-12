@@ -20,17 +20,19 @@ import java.util.Locale;
 public final class ExperimentsMain {
 
     static final String USAGE = """
-            usage: experiments [--set train|holdout] [--policies all|<routing>+<resolver>,...] [--seeds N]
+            usage: experiments [--set train|holdout] [--policies all|<routing>+<resolver>[+cascade],...] [--seeds N]
                                [--only <scenario>,...] [--report <name>] [--intents N] [--threads N]
                                [--scenarios <dir>] [--out <dir>] [--detector <file>] [--help]
                    experiments --set train --tune [--seeds N] [--intents N] [--threads N] [--scenarios <dir>]
                                [--out <dir>] [--detector <file>]
               routing: static, wrr, swsr, ts, ts-pa (pending-aware), ts-lambda (λ-penalty ablation);
+                       ts, ts-pa and ts-lambda take -k<κ> for the status-check cost term, e.g. ts-pa-k0.25;
                        add -elim for outage elimination, e.g. ts-elim
               resolver: schedule, naive (bypasses NPCI limits), voi (value-of-information check allocator),
                         voi-u (urgency-only ablation); voi and voi-u need ts, ts-pa or ts-lambda routing and spend
                         a budget equal to ts+schedule's checks on the same scenario and seed (ts+schedule must be
                         listed); add @<percent> to scale it, e.g. ts-pa+voi@75
+              +cascade: a technical decline cascades once to an untried PSP within 60 s of the first attempt
               --only runs just the named scenarios of the set; --report names the outputs (default baselines)
               --intents overrides each scenario's expected intents (quick runs)
               --detector is the frozen outage-detector config (default config/detector.yaml); every run reads it
@@ -116,6 +118,10 @@ public final class ExperimentsMain {
         Charts.write(out1.resolve("charts"), label, options.set(), outcome.scenarios(), policies, outcome.runs());
         if (AllocatorReport.applies(policies)) {
             AllocatorReport.charts(out1.resolve("charts"), label, options.set(), outcome.scenarios(), policies,
+                    outcome.runs(), options.seedCount());
+        }
+        if (FeedbackCostReport.applies(policies)) {
+            FeedbackCostReport.charts(out1.resolve("charts"), label, options.set(), outcome.scenarios(), policies,
                     outcome.runs(), options.seedCount());
         }
         String section = ResultsWriter.markdown(label, ResultsWriter.title(options.report(), options.set()),

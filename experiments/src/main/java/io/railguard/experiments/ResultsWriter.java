@@ -51,7 +51,7 @@ public final class ResultsWriter {
                 + "incident_intents,incident_successes,gmv_paise,status_checks,indeterminate,peak_calls_per_second,"
                 + "status_api_refused,ttr_eligible,ttr_p50_ms,ttr_p90_ms,resolved_within_10min,npci_violations,"
                 + "other_violations,gate_deferrals,detectable_incidents,detected_incidents,detection_delay_sum_ms,"
-                + "recovery_sum_ms,false_alarms,budget_checks,results_sha256\n");
+                + "recovery_sum_ms,false_alarms,budget_checks,attempts,cascaded_intents,fees_paise,results_sha256\n");
         for (RunSummary r : runs) {
             b.append(String.join(",", r.set(), r.scenario(), r.policy(), Long.toString(r.seed()),
                     Boolean.toString(r.bypassesLimits()), Long.toString(r.intents()), Long.toString(r.successes()),
@@ -63,7 +63,8 @@ public final class ResultsWriter {
                     Long.toString(r.otherViolations()), Long.toString(r.gateDeferrals()),
                     Integer.toString(r.detection().detectable()), Integer.toString(r.detection().detected()),
                     Long.toString(r.detection().delaySumMs()), Long.toString(r.detection().recoverySumMs()),
-                    Integer.toString(r.detection().falseAlarms()), num(r.budgetChecks()), r.resultsSha256()))
+                    Integer.toString(r.detection().falseAlarms()), num(r.budgetChecks()), Long.toString(r.attempts()),
+                    Long.toString(r.cascadedIntents()), Long.toString(r.feesPaise()), r.resultsSha256()))
                     .append('\n');
         }
         return b.toString();
@@ -99,6 +100,7 @@ public final class ResultsWriter {
             case "detection" -> "Outage detection and elimination";
             case "allocator" -> "VOI status-check allocator";
             case "allocator-limits" -> "VOI allocator: NPCI limits and budget curve";
+            case "feedback-cost" -> "Feedback-cost-aware routing and cascade";
             default -> Character.toUpperCase(report.charAt(0)) + report.substring(1).replace('-', ' ');
         };
         return what + " on " + set + " scenarios";
@@ -124,8 +126,14 @@ public final class ResultsWriter {
                 hierarchical PSP → method → bank, 15-min half-life, γ = 0.02 uniform floor); resolver `schedule` \
                 (webhook first, checks at 90 s, ~10 min, ~60 min through the NPCI gate) or `naive` (check every \
                 10 s until resolved, **bypasses NPCI limits** — a reference for what limits prevent, not a \
-                budget-matched comparison; marked †). One attempt per intent: no cascade yet.
-
+                budget-matched comparison; marked †).""");
+        b.append(policies.stream().anyMatch(Policies.Spec::cascade)
+                ? " Policies ending in `+cascade` retry a technical decline once, at a PSP not tried yet for the "
+                        + "intent, if it arrives within 60 s of the first attempt (DESIGN §8.6); business declines "
+                        + "and pending or timed-out attempts never cascade. Every other policy makes one attempt per "
+                        + "intent.\n\n"
+                : " One attempt per intent: no cascade.\n\n");
+        b.append("""
                 Metrics: **success** = intents that eventually moved money (ground truth, pending included) / \
                 intents. **Incident-window success** = the same over intents that arrived while an incident was \
                 active and whose method and payer bank it covers (any PSP). **Checks per indeterminate** = status \
@@ -158,8 +166,8 @@ public final class ResultsWriter {
 
                     """, DetectorSettings.num(detector.probeShare())));
         }
-        if (policies.stream().anyMatch(p -> p.routing().equals(Policies.TS_PENDING_AWARE)
-                || p.routing().equals(Policies.TS_LAMBDA))) {
+        if (policies.stream().anyMatch(p -> p.routingFamily().equals(Policies.TS_PENDING_AWARE)
+                || p.routingFamily().equals(Policies.TS_LAMBDA))) {
             b.append("""
                     Pending-aware variants (DESIGN §8.2) are `ts` plus pseudo-counts for attempts the router has not                     resolved yet, decayed like `ts`'s own counts from each attempt's start. `ts-pa`: each such attempt                     ≥ 30 s old counts as q(a) of a success and f(a) of a technical failure, from a decayed actuarial                     life table of resolution age per (PSP, payer bank, pending/timeout) pooled toward the PSP and                     global curves (60-min half-life, parents worth 20 pseudo-attempts per age bin), refreshed every                     5 s. `ts-lambda` (ablation): λ = 0.5 failures per attempt unresolved after τ = 90 s, no survival                     model. All parameters were fixed before any run and not tuned.
 
@@ -216,6 +224,9 @@ public final class ResultsWriter {
         b.append('\n');
         if (AllocatorReport.applies(policies)) {
             b.append(AllocatorReport.markdown(label, set, scenarios, policies, runs, seeds, chartDir));
+        }
+        if (FeedbackCostReport.applies(policies)) {
+            b.append(FeedbackCostReport.markdown(label, scenarios, policies, runs, seeds, chartDir));
         }
         if (policies.size() > Charts.MAX_SERIES) {
             b.append(String.format(Locale.ROOT, "Per-scenario charts below show the first %d policies listed.%n%n",

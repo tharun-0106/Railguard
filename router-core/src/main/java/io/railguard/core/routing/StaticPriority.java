@@ -12,7 +12,7 @@ import java.util.Set;
  * learns nothing. Deterministic, so the propensity is 1. A candidate's score is its reverse rank.
  * Restricted to some PSPs, it takes the first eligible one in the same order.
  */
-public final class StaticPriority implements RoutingPolicy {
+public final class StaticPriority implements RoutingPolicy, ActionProbabilities {
 
     public static final String NAME = "static";
 
@@ -58,6 +58,26 @@ public final class StaticPriority implements RoutingPolicy {
         }
         int rank = order.indexOf(allowed.getFirst().psp()) + 1;
         return new Decision(NAME, allowed, allowed.getFirst().psp(), 1.0, "priority " + rank);
+    }
+
+    /** One-hot on the highest-priority candidate, as {@link #route(PaymentContext, long, Set)} picks. */
+    @Override
+    public double[] probabilities(PaymentContext context, List<String> candidates) {
+        double[] p = new double[candidates.size()];
+        int best = -1;
+        int bestRank = Integer.MAX_VALUE;
+        for (int i = 0; i < p.length; i++) {
+            int rank = order.indexOf(candidates.get(i));
+            if (rank >= 0 && rank < bestRank) {
+                best = i;
+                bestRank = rank;
+            }
+        }
+        if (best < 0) {
+            throw new IllegalArgumentException("no known PSP among " + candidates);
+        }
+        p[best] = 1.0;
+        return p;
     }
 
     @Override

@@ -15,7 +15,7 @@ import java.util.SplittableRandom;
  * evaluation cannot use). It learns nothing. A candidate's score is its weight. Restricted to some
  * PSPs, the weights are renormalised over the eligible ones.
  */
-public final class WeightedRoundRobin implements RoutingPolicy {
+public final class WeightedRoundRobin implements RoutingPolicy, ActionProbabilities {
 
     public static final String NAME = "wrr";
 
@@ -114,6 +114,27 @@ public final class WeightedRoundRobin implements RoutingPolicy {
             i++;
         }
         return new Decision(NAME, allowed, allowed.get(i).psp(), allowed.get(i).score(), "weighted draw");
+    }
+
+    /** The weights renormalised over the candidates, as {@link #route(PaymentContext, long, Set)} draws. */
+    @Override
+    public double[] probabilities(PaymentContext context, List<String> candidates) {
+        double[] p = new double[candidates.size()];
+        double total = 0;
+        for (int i = 0; i < p.length; i++) {
+            int k = psps.indexOf(candidates.get(i));
+            if (k >= 0) {
+                p[i] = this.candidates.get(k).score();
+                total += p[i];
+            }
+        }
+        if (total <= 0) {
+            throw new IllegalArgumentException("no known PSP among " + candidates);
+        }
+        for (int i = 0; i < p.length; i++) {
+            p[i] /= total;
+        }
+        return p;
     }
 
     @Override

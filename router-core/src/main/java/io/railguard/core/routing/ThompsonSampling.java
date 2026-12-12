@@ -38,6 +38,14 @@ import java.util.SplittableRandom;
  * <p><b>Restricted routing.</b> Restricted to some PSPs, the same rule runs over the K eligible ones:
  * argmax of their draws, uniform exploration among them, propensity from their draws only. Every PSP
  * is still drawn, so the random streams advance the same way whatever the restriction.
+ *
+ * <p><b>Feedback-cost-aware variant</b> (DESIGN §8.3). Given a {@link CheckCostEstimator} and κ > 0,
+ * PSP p's score is {@code θ̃ₚ − κ · ĉₚ}, with ĉₚ the estimated status checks per payment on p for the
+ * payment's bank. The same penalty is subtracted from the Monte Carlo draws, so the propensity is that
+ * of the penalised argmax, and the candidate scores are the penalised draws. This policy feeds the
+ * estimator the outcomes it observes; whoever sends status checks reports them to the estimator. With
+ * κ = 0 or no estimator, the arithmetic is exactly that of the baseline. The posterior itself
+ * ({@link SegmentPosterior}) is never penalised.
  */
 public final class ThompsonSampling implements RoutingPolicy, SegmentPosterior {
 
@@ -80,6 +88,8 @@ public final class ThompsonSampling implements RoutingPolicy, SegmentPosterior {
     private final Config config;
     private final String name;
     private final PendingAwarePosterior pending; // null: standard Thompson sampling
+    private final CheckCostEstimator cost; // null: no feedback-cost term
+    private final double kappa;
     private final ObservedStats pspStats;
     private final ObservedStats methodStats;
     private final ObservedStats bankStats;
@@ -112,8 +122,29 @@ public final class ThompsonSampling implements RoutingPolicy, SegmentPosterior {
     public ThompsonSampling(List<String> psps, List<String> banks, Config config, String name,
             PendingAwarePosterior pending, SplittableRandom decisionRng, SplittableRandom exploreRng,
             SplittableRandom propensityRng) {
+        this(psps, banks, config, name, pending, null, 0, decisionRng, exploreRng, propensityRng);
+    }
+
+    /**
+     * A feedback-cost-aware variant (DESIGN §8.3): {@code cost} must have been built with the same PSP
+     * and bank lists.
+     *
+     * @param cost  status-check cost per payment; null for no feedback-cost term
+     * @param kappa κ ≥ 0, success probability given up per expected status check
+     */
+    public ThompsonSampling(List<String> psps, List<String> banks, Config config, String name,
+            PendingAwarePosterior pending, CheckCostEstimator cost, double kappa, SplittableRandom decisionRng,
+            SplittableRandom exploreRng, SplittableRandom propensityRng) {
         this.name = Objects.requireNonNull(name, "name");
         this.pending = pending;
+        if (!(kappa >= 0) || Double.isInfinite(kappa)) {
+            throw new IllegalArgumentException("kappa must be non-negative and finite: " + kappa);
+        }
+        this.kappa = kappa;
+        this.cost = kappa > 0 ? Objects.requireNonNull(cost, "cost (kappa > 0)") : cost;
+        if (cost != null && (!cost.psps().equals(List.copyOf(psps)) || !cost.banks().equals(List.copyOf(banks)))) {
+            throw new IllegalArgumentException("the cost estimator must use the same PSPs and banks");
+        }
         this.psps = List.copyOf(Objects.requireNonNull(psps, "psps"));
         this.banks = List.copyOf(Objects.requireNonNull(banks, "banks"));
         if (this.psps.isEmpty() || new HashSet<>(this.psps).size() != this.psps.size()) {
@@ -175,9 +206,19 @@ public final class ThompsonSampling implements RoutingPolicy, SegmentPosterior {
             posterior(p, m, b, nowMillis, alpha, beta);
         }
 
+        double[] penalty = null;
+        if (cost != null && kappa > 0) {
+            penalty = new double[k];
+            for (int p = 0; p < k; p++) {
+                penalty[p] = kappa * cost.cost(p, b, nowMillis);
+            }
+        }
         double[] theta = new double[k];
         for (int p = 0; p < k; p++) {
             theta[p] = decisionDraws.sample(alpha[p], beta[p]);
+            if (penalty != null) {
+                theta[p] -= penalty[p];
+            }
         }
         int best = 0;
         for (int i = 1; i < n; i++) {
@@ -191,6 +232,9 @@ public final class ThompsonSampling implements RoutingPolicy, SegmentPosterior {
         for (int p = 0; p < k; p++) {
             for (int i = 0; i < draws[p].length; i++) {
                 draws[p][i] = propensityDraws.sample(alpha[p], beta[p]);
+                if (penalty != null) {
+                    draws[p][i] -= penalty[p];
+                }
             }
         }
         double[][] eligibleDraws = draws;
@@ -209,6 +253,11 @@ public final class ThompsonSampling implements RoutingPolicy, SegmentPosterior {
         }
         return new Decision(name, candidates, psps.get(allowed[chosen]), propensity,
                 explore ? "explore" : "highest posterior draw");
+    }
+
+    /** κ, the weight of the feedback-cost term (0 when there is none). */
+    public double kappa() {
+        return cost == null ? 0 : kappa;
     }
 
     @Override
@@ -263,6 +312,9 @@ public final class ThompsonSampling implements RoutingPolicy, SegmentPosterior {
     public void observe(ObservedOutcome outcome) {
         if (pending != null) {
             pending.observe(outcome);
+        }
+        if (cost != null) {
+            cost.observe(outcome);
         }
         int reward = outcome.reward();
         Integer p = pspIndex.get(outcome.psp());

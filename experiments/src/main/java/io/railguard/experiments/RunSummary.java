@@ -27,7 +27,10 @@ import java.util.Arrays;
  *   <li><b>detection</b>: the run's outage detector (the elimination wrapper's, or a shadow one that only
  *       watches) judged against the incidents, see {@link Detection}.</li>
  *   <li><b>budget checks</b>: for a budgeted check allocator, the checks it was meant to spend (its
- *       percent of the reference's spend on the same scenario and seed); NaN otherwise.</li>
+ *       percent of the reference's spend on the same scenario and seed); NaN otherwise;</li>
+ *   <li><b>fees</b>: PSP fees for every attempt started (fees are charged per attempt, so a cascade pays
+ *       twice), per intent and per successful intent; <b>attempts per intent</b> and the <b>cascade
+ *       share</b> (intents that made a second attempt) show how often cascading happened.</li>
  * </ul>
  */
 public record RunSummary(
@@ -36,7 +39,8 @@ public record RunSummary(
         long statusChecks, long indeterminate, int peakCallsPerSecond, long statusApiRefused,
         long ttrEligible, long ttrP50Ms, long ttrP90Ms, long resolvedWithin10Min,
         long npciViolations, long otherViolations, long gateDeferrals, String resultsSha256,
-        long[] bucketIntents, long[] bucketSuccesses, Detection detection, double budgetChecks) {
+        long[] bucketIntents, long[] bucketSuccesses, Detection detection, double budgetChecks,
+        long attempts, long cascadedIntents, long feesPaise) {
 
     /** Time-to-resolution horizon: 2 hours (the NPCI per-attempt check window). */
     public static final long TTR_HORIZON_MS = 7_200_000;
@@ -61,6 +65,30 @@ public record RunSummary(
 
     public double resolvedWithin10MinShare() {
         return ttrEligible == 0 ? Double.NaN : (double) resolvedWithin10Min / ttrEligible;
+    }
+
+    /** Status checks per 1,000 intents. */
+    public double checksPerThousandIntents() {
+        return 1_000.0 * statusChecks / intents;
+    }
+
+    /** PSP fees per intent, in paise. */
+    public double feePerIntentPaise() {
+        return (double) feesPaise / intents;
+    }
+
+    /** PSP fees per intent that moved money, in paise. */
+    public double feePerSuccessPaise() {
+        return successes == 0 ? Double.NaN : (double) feesPaise / successes;
+    }
+
+    public double attemptsPerIntent() {
+        return (double) attempts / intents;
+    }
+
+    /** Share of intents that made a second attempt. */
+    public double cascadeShare() {
+        return (double) cascadedIntents / intents;
     }
 
     /** Whether the run spent its check budget within {@code tolerance} (a fraction of the budget). */
@@ -150,7 +178,8 @@ public record RunSummary(
                 incidentIntents, incidentSuccesses, gmv, m.statusChecks(), m.indeterminateAttempts(), peak, refused,
                 eligible, quantile(sorted, 0.5), quantile(sorted, 0.9), within10, npci, other, deferrals,
                 result.resultsSha256(), bucketIntents, bucketSuccesses,
-                Detection.of(scenario, run.health().getFirst(), m.startMillis(), m.cutoffMillis()), budgetChecks);
+                Detection.of(scenario, run.health().getFirst(), m.startMillis(), m.cutoffMillis()), budgetChecks,
+                m.attempts(), m.cascadedIntents(), m.feesPaise());
     }
 
     /** The q-quantile (nearest rank) in ms, capped at the horizon; 0 if there are no values. */

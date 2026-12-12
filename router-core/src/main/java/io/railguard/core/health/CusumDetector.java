@@ -278,6 +278,20 @@ public final class CusumDetector implements HealthDetector {
         return b == null || !coolingDown(bankKey(p, b), nowMillis);
     }
 
+    @Override
+    public double suspicion(String psp, String bank) {
+        Integer p = pspIndex.get(psp);
+        if (p == null) {
+            return 0;
+        }
+        double s = alarm[p];
+        Integer b = bankIndex.get(bank);
+        if (b != null) {
+            s = Math.max(s, alarm[bankKey(p, b)]);
+        }
+        return Math.min(1.0, s / config.alarmThreshold());
+    }
+
     private boolean coolingDown(int key, long now) {
         return state[key] == HealthState.DOWN && now - since[key] < config.cooldownMillis();
     }

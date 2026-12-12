@@ -49,6 +49,11 @@ class EliminatingPolicyTest {
         public boolean probeable(String psp, String bank, long nowMillis) {
             return state(psp, bank) != HealthState.DOWN || nowMillis >= coolUntil.getOrDefault(psp, 0L);
         }
+
+        @Override
+        public double suspicion(String psp, String bank) {
+            return state(psp, bank) == HealthState.HEALTHY ? 0 : 1;
+        }
     }
 
     final StubDetector detector = new StubDetector();

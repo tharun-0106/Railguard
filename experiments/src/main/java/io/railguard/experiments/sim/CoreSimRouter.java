@@ -2,6 +2,7 @@ package io.railguard.experiments.sim;
 
 import io.railguard.core.health.HealthDetector;
 import io.railguard.core.payment.PaymentContext;
+import io.railguard.core.posterior.ResolutionSurvival;
 import io.railguard.core.resolution.PendingAttempt;
 import io.railguard.core.resolution.PendingResolver;
 import io.railguard.core.routing.Decision;
@@ -25,8 +26,10 @@ import java.util.Set;
  * {@link PendingResolver} spends status checks on indeterminate attempts, and every check goes through
  * the resolver's {@link StatusCheckGate}. The router sees only payment contexts and observations.
  *
- * <p>It delivers each attempt's first final outcome to the policy and the resolver exactly once
- * (a webhook arriving after a status check already resolved the attempt is ignored). It does not
+ * <p>It delivers each attempt's first final outcome exactly once, in one event: to the policy, then
+ * the outage detectors, then the resolver (a webhook arriving after a status check already resolved
+ * the attempt is ignored). The resolver also hears of every routed intent, which earns a budgeted
+ * resolver its check credit. It does not
  * cascade: one attempt per intent. Shadow outage detectors, if any, receive exactly what the policy
  * receives, after it; they only watch (detection metrics, threshold tuning) and never affect routing.
  * Not thread-safe; one per run.
@@ -85,6 +88,7 @@ public final class CoreSimRouter implements SimRouter, Scheduler, StatusApiClien
             throw new IllegalStateException("this router does not cascade; intent " + context.intentId()
                     + " was routed twice");
         }
+        resolution.resolver().onRouted(nowMillis);
         return policy.route(context, nowMillis);
     }
 
@@ -102,14 +106,15 @@ public final class CoreSimRouter implements SimRouter, Scheduler, StatusApiClien
             if (!o.outcome().isFinal()) {
                 open.add(o.attemptId());
                 resolution.resolver().onIndeterminate(
-                        new PendingAttempt(o.attemptId(), o.intentId(), o.psp(), o.bank(), created, o.timeMillis()),
+                        new PendingAttempt(o.attemptId(), o.intentId(), o.psp(), o.bank(), o.method(),
+                                ResolutionSurvival.Kind.of(o.outcome()), created, o.timeMillis()),
                         o.timeMillis());
             }
             return;
         }
         if (o.outcome().isFinal() && open.remove(o.attemptId())) {
             deliver(seen);
-            resolution.resolver().onResolved(o.attemptId(), o.timeMillis());
+            resolution.resolver().onResolved(o.attemptId(), o.outcome(), o.timeMillis());
         }
     }
 

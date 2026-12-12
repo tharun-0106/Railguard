@@ -14,6 +14,7 @@ import java.util.Date;
 import java.util.List;
 import java.util.TimeZone;
 import org.knowm.xchart.AnnotationLine;
+import org.knowm.xchart.AnnotationText;
 import org.knowm.xchart.BitmapEncoder;
 import org.knowm.xchart.XYChart;
 import org.knowm.xchart.XYChartBuilder;
@@ -162,6 +163,44 @@ public final class Charts {
             line.setLineColor(SERIES[i + 1]);
         }
         st.setMarkerSize(8);
+        try {
+            Files.createDirectories(file.toAbsolutePath().getParent());
+            BitmapEncoder.saveBitmapWithDPI(chart, file.toString(), BitmapEncoder.BitmapFormat.PNG, 144);
+        } catch (IOException e) {
+            throw new UncheckedIOException("cannot write " + file, e);
+        }
+    }
+
+    /** One line of a trade-off chart: a point per κ, with the larger side of the 95% CI on y and a label. */
+    record TradeoffSeries(String name, double[] x, double[] y, double[] yError, String[] labels) {}
+
+    /**
+     * Success (y) against a cost (x), one line per policy family through its κ values, each point labelled
+     * with its κ. Colours follow the series order in the fixed palette.
+     */
+    static void tradeoff(Path file, String title, String xTitle, List<TradeoffSeries> series) {
+        System.setProperty("java.awt.headless", "true");
+        XYChart chart = new XYChartBuilder().width(1000).height(560).title(title).xAxisTitle(xTitle)
+                .yAxisTitle("Success, %").build();
+        var st = style(chart);
+        st.setDecimalPattern("0.00");
+        st.setXAxisDecimalPattern("0.0");
+        st.setErrorBarsColorSeriesColor(true);
+        st.setMarkerSize(8);
+        st.setAnnotationTextFont(new Font(Font.SANS_SERIF, Font.PLAIN, 10));
+        st.setAnnotationTextFontColor(TEXT_SECONDARY);
+        for (int i = 0; i < series.size() && i < SERIES.length; i++) {
+            TradeoffSeries c = series.get(i);
+            XYSeries line = chart.addSeries(c.name(), c.x(), c.y(), c.yError());
+            line.setMarker(SeriesMarkers.CIRCLE);
+            line.setMarkerColor(SERIES[i]);
+            line.setLineStyle(SeriesLines.SOLID);
+            line.setLineWidth(2f);
+            line.setLineColor(SERIES[i]);
+            for (int j = 0; j < c.x().length; j++) {
+                chart.addAnnotation(new AnnotationText(c.labels()[j], c.x()[j], c.y()[j], false));
+            }
+        }
         try {
             Files.createDirectories(file.toAbsolutePath().getParent());
             BitmapEncoder.saveBitmapWithDPI(chart, file.toString(), BitmapEncoder.BitmapFormat.PNG, 144);

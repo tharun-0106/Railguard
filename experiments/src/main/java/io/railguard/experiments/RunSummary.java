@@ -26,6 +26,8 @@ import java.util.Arrays;
  *   <li><b>NPCI violations</b>: auditor R4 + R5 counts (only a limit-bypassing policy may have any);</li>
  *   <li><b>detection</b>: the run's outage detector (the elimination wrapper's, or a shadow one that only
  *       watches) judged against the incidents, see {@link Detection}.</li>
+ *   <li><b>budget checks</b>: for a budgeted check allocator, the checks it was meant to spend (its
+ *       percent of the reference's spend on the same scenario and seed); NaN otherwise.</li>
  * </ul>
  */
 public record RunSummary(
@@ -34,7 +36,7 @@ public record RunSummary(
         long statusChecks, long indeterminate, int peakCallsPerSecond, long statusApiRefused,
         long ttrEligible, long ttrP50Ms, long ttrP90Ms, long resolvedWithin10Min,
         long npciViolations, long otherViolations, long gateDeferrals, String resultsSha256,
-        long[] bucketIntents, long[] bucketSuccesses, Detection detection) {
+        long[] bucketIntents, long[] bucketSuccesses, Detection detection, double budgetChecks) {
 
     /** Time-to-resolution horizon: 2 hours (the NPCI per-attempt check window). */
     public static final long TTR_HORIZON_MS = 7_200_000;
@@ -61,9 +63,17 @@ public record RunSummary(
         return ttrEligible == 0 ? Double.NaN : (double) resolvedWithin10Min / ttrEligible;
     }
 
-    /** {@code run}'s first detector is the one reported. */
+    /** Whether the run spent its check budget within {@code tolerance} (a fraction of the budget). */
+    public boolean withinBudget(double tolerance) {
+        if (Double.isNaN(budgetChecks)) {
+            return true;
+        }
+        return Math.abs(statusChecks - budgetChecks) <= tolerance * budgetChecks;
+    }
+
+    /** {@code run}'s first detector is the one reported; {@code budgetChecks} NaN when unbudgeted. */
     public static RunSummary of(String set, Scenario scenario, Policies.Spec spec, long seed, SimulationResult result,
-            Policies.Instruments run) {
+            Policies.Instruments run, double budgetChecks) {
         RunMetrics m = result.metrics();
         boolean[] affected = affectedCells(scenario, m);
         boolean[] targeted = targetedSegments(scenario, m);
@@ -140,7 +150,7 @@ public record RunSummary(
                 incidentIntents, incidentSuccesses, gmv, m.statusChecks(), m.indeterminateAttempts(), peak, refused,
                 eligible, quantile(sorted, 0.5), quantile(sorted, 0.9), within10, npci, other, deferrals,
                 result.resultsSha256(), bucketIntents, bucketSuccesses,
-                Detection.of(scenario, run.health().getFirst(), m.startMillis(), m.cutoffMillis()));
+                Detection.of(scenario, run.health().getFirst(), m.startMillis(), m.cutoffMillis()), budgetChecks);
     }
 
     /** The q-quantile (nearest rank) in ms, capped at the horizon; 0 if there are no values. */

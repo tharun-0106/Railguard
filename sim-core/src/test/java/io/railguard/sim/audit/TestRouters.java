@@ -55,7 +55,7 @@ final class TestRouters {
      * technically declined, by response, webhook or status check; checks indeterminate attempts at
      * 90 s, 10 min and 60 min after it saw the response, stopping once resolved.
      */
-    static final class Compliant extends RoundRobin {
+    static class Compliant extends RoundRobin {
         private final Set<Long> resolved = new HashSet<>();
 
         Compliant(List<String> psps) {

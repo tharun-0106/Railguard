@@ -55,6 +55,7 @@ public final class PaymentWorld {
     private final PaymentMethod[] methods;
     private final LogNormal[] methodAmount;
     private final long[] bandMin;
+    private final long[] pspFee;
     private final Categorical methodPick;
     private final Categorical bankPick;
     private final double webhookProbability;
@@ -109,6 +110,7 @@ public final class PaymentWorld {
 
         this.methods = scenario.methods().stream().map(Scenario.MethodSpec::method).toArray(PaymentMethod[]::new);
         this.methodAmount = scenario.methods().stream().map(Scenario.MethodSpec::amountPaise).toArray(LogNormal[]::new);
+        this.pspFee = scenario.psps().stream().mapToLong(Scenario.PspSpec::feePaise).toArray();
         this.bandMin = scenario.amountBands().stream().mapToLong(Scenario.AmountBand::minPaise).toArray();
         this.methodPick = new Categorical(scenario.methods().stream().mapToDouble(Scenario.MethodSpec::share).toArray());
         this.bankPick = new Categorical(scenario.banks().stream().mapToDouble(Scenario.BankSpec::share).toArray());
@@ -253,6 +255,7 @@ public final class PaymentWorld {
         int psp = pspIndex(decision.chosenPsp());
         Attempt a = new Attempt(nextAttemptId++, intentId, attemptNumber, psp, bank, methods[m], band, amount, now);
         attempts++;
+        metrics.attemptStarted(attemptNumber, pspFee[psp]);
         Conditions c = incidents.conditions(psp, bank, m, now);
         a.response = model.sampleResponse(psp, bank, m, band, peak, statusApi.isOverloaded(bank), c, outcomeRng);
         switch (a.response) {

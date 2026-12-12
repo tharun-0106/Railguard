@@ -70,4 +70,30 @@ class RunMetricsTest {
         }
         assertThat(calls).isEqualTo(result.statusChecks());
     }
+
+    @Test
+    void feesAreChargedPerAttemptAndCascadesAreCounted() {
+        Map<String, Long> fees = new HashMap<>();
+        InjectedViolationTest.SCENARIO.psps().forEach(p -> fees.put(p.id(), p.feePaise()));
+        long[] expected = new long[3]; // attempts, fees, second attempts
+        SimulationResult result = SimulationRunner.run(InjectedViolationTest.SCENARIO, InjectedViolationTest.SEED,
+                (ids, rngs) -> new TestRouters.Compliant(ids) {
+                    @Override
+                    public io.railguard.core.routing.Decision route(io.railguard.core.payment.PaymentContext context,
+                            long nowMillis) {
+                        io.railguard.core.routing.Decision d = super.route(context, nowMillis);
+                        expected[0]++;
+                        expected[1] += fees.get(d.chosenPsp());
+                        if (attemptsByIntent.get(context.intentId()) == 2) {
+                            expected[2]++;
+                        }
+                        return d;
+                    }
+                }, io.railguard.sim.world.ObservationListener.NONE);
+        RunMetrics m = result.metrics();
+        assertThat(m.attempts()).isEqualTo(expected[0]).isEqualTo(result.attempts());
+        assertThat(m.feesPaise()).isEqualTo(expected[1]);
+        assertThat(m.cascadedIntents()).isEqualTo(expected[2]).isPositive();
+        assertThat(m.attempts()).isEqualTo(result.intents() + m.cascadedIntents());
+    }
 }

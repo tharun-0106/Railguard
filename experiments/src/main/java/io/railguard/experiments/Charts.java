@@ -34,6 +34,8 @@ public final class Charts {
     private static final Color[] SERIES = {
         new Color(0x257de0), new Color(0xf47230), new Color(0x00b894), new Color(0xf2a600), new Color(0xee7fac),
     };
+    /** Lines a per-scenario chart can draw: one palette slot each. */
+    static final int MAX_SERIES = SERIES.length;
     private static final Color TEXT = new Color(0x191919);
     private static final Color TEXT_SECONDARY = new Color(0x666666);
     private static final Color GRID = new Color(0xe7e7e7);
@@ -63,19 +65,11 @@ public final class Charts {
     }
 
     static XYChart chart(Scenario s, String set, List<Policies.Spec> policies, List<RunSummary> runs) {
-        long start = s.startMillis();
-        long from = start;
-        long to = s.endMillis();
-        if (!s.incidents().isEmpty()) {
-            from = Math.max(start, s.incidents().stream().mapToLong(Incident::startMillis).min().orElseThrow() - MARGIN_MS);
-            to = Math.min(s.endMillis(),
-                    s.incidents().stream().mapToLong(Incident::endMillis).max().orElseThrow() + MARGIN_MS);
-        }
-        int seeds = (int) runs.stream().filter(r -> r.scenario().equals(s.name())).mapToLong(RunSummary::seed)
-                .distinct().count();
-        XYChart chart = new XYChartBuilder().width(1000).height(520)
-                .title(s.name() + " (" + set + "): success rate in the incident's segments, " + seeds + " seeds")
-                .xAxisTitle("Local time").yAxisTitle("Success rate, %").build();
+        return chart(s, set, policies, runs, "success rate in the incident's segments");
+    }
+
+    /** House style: white surface, recessive grid and axes, legend below, palette in fixed order. */
+    private static org.knowm.xchart.style.XYStyler style(XYChart chart) {
         var st = chart.getStyler();
         st.setChartBackgroundColor(Color.WHITE);
         st.setPlotBackgroundColor(Color.WHITE);
@@ -93,14 +87,107 @@ public final class Charts {
         st.setLegendPosition(Styler.LegendPosition.OutsideS);
         st.setLegendLayout(Styler.LegendLayout.Horizontal);
         st.setLegendBorderColor(Color.WHITE);
-        st.setDatePattern("HH:mm");
-        st.setTimezone(TimeZone.getTimeZone(s.startTime().getOffset()));
         st.setDecimalPattern("0.0");
         st.setSeriesColors(SERIES);
         st.setAntiAlias(true);
         st.setAnnotationLineColor(AXIS);
         st.setAnnotationLineStroke(new BasicStroke(1f, BasicStroke.CAP_BUTT, BasicStroke.JOIN_MITER, 10f,
                 new float[] {4f, 4f}, 0f));
+        return st;
+    }
+
+    /** Headline chart file for a scenario, e.g. {@code headline-holdout-pending_surge.png}. */
+    static String headlineFileName(String set, String scenario) {
+        return fileName("headline-" + set, scenario);
+    }
+
+    /**
+     * The headline charts (DESIGN §13): success rate over time, {@code baseline} against {@code proposed},
+     * on each of {@code scenarios} present in the runs.
+     */
+    static void headline(Path dir, String set, List<Scenario> scenarios, List<String> names, Policies.Spec baseline,
+            Policies.Spec proposed, List<RunSummary> runs) {
+        System.setProperty("java.awt.headless", "true");
+        try {
+            Files.createDirectories(dir);
+            for (Scenario s : scenarios) {
+                if (names.contains(s.name())) {
+                    XYChart chart = chart(s, set, List.of(baseline, proposed), runs,
+                            "success rate in the incident's segments, equal check budget");
+                    BitmapEncoder.saveBitmapWithDPI(chart, dir.resolve(headlineFileName(set, s.name())).toString(),
+                            BitmapEncoder.BitmapFormat.PNG, 144);
+                }
+            }
+        } catch (IOException e) {
+            throw new UncheckedIOException("cannot write charts to " + dir, e);
+        }
+    }
+
+    /** One line of the budget curve: means and 95% CI bounds per budget percent. */
+    record CurveSeries(String name, double[] percents, double[] mean, double[] low, double[] high) {}
+
+    /**
+     * Incident-window success against status-check budget, one line per budgeted policy (error bars:
+     * the larger side of each 95% CI), and the reference policy's value as a dashed horizontal line.
+     * Colours follow the policy: the reference keeps palette slot 1 as in every other chart.
+     */
+    static void budgetCurve(Path file, String title, String referenceName, double reference,
+            List<CurveSeries> series) {
+        System.setProperty("java.awt.headless", "true");
+        XYChart chart = new XYChartBuilder().width(1000).height(520).title(title)
+                .xAxisTitle("Status-check budget, % of the reference's spend on the same seed")
+                .yAxisTitle("Incident-window success, %").build();
+        var st = style(chart);
+        st.setXAxisDecimalPattern("0");
+        st.setErrorBarsColorSeriesColor(true);
+        double lo = series.stream().flatMapToDouble(c -> java.util.Arrays.stream(c.percents())).min().orElse(50);
+        double hi = series.stream().flatMapToDouble(c -> java.util.Arrays.stream(c.percents())).max().orElse(125);
+        XYSeries ref = chart.addSeries(referenceName + " (reference, 100%)", new double[] {lo, hi},
+                new double[] {reference, reference});
+        ref.setMarker(SeriesMarkers.NONE);
+        ref.setLineStyle(SeriesLines.DASH_DASH);
+        ref.setLineWidth(2f);
+        ref.setLineColor(SERIES[0]);
+        for (int i = 0; i < series.size() && i + 1 < SERIES.length; i++) {
+            CurveSeries c = series.get(i);
+            double[] err = new double[c.mean().length];
+            for (int j = 0; j < err.length; j++) {
+                err[j] = Math.max(c.mean()[j] - c.low()[j], c.high()[j] - c.mean()[j]);
+            }
+            XYSeries line = chart.addSeries(c.name(), c.percents(), c.mean(), err);
+            line.setMarker(SeriesMarkers.CIRCLE);
+            line.setMarkerColor(SERIES[i + 1]);
+            line.setLineStyle(SeriesLines.SOLID);
+            line.setLineWidth(2f);
+            line.setLineColor(SERIES[i + 1]);
+        }
+        st.setMarkerSize(8);
+        try {
+            Files.createDirectories(file.toAbsolutePath().getParent());
+            BitmapEncoder.saveBitmapWithDPI(chart, file.toString(), BitmapEncoder.BitmapFormat.PNG, 144);
+        } catch (IOException e) {
+            throw new UncheckedIOException("cannot write " + file, e);
+        }
+    }
+
+    private static XYChart chart(Scenario s, String set, List<Policies.Spec> policies, List<RunSummary> runs,
+            String what) {
+        long start = s.startMillis();
+        long from = start;
+        long to = s.endMillis();
+        if (!s.incidents().isEmpty()) {
+            from = Math.max(start, s.incidents().stream().mapToLong(Incident::startMillis).min().orElseThrow() - MARGIN_MS);
+            to = Math.min(s.endMillis(),
+                    s.incidents().stream().mapToLong(Incident::endMillis).max().orElseThrow() + MARGIN_MS);
+        }
+        int seeds = (int) runs.stream().filter(r -> r.scenario().equals(s.name())).mapToLong(RunSummary::seed)
+                .distinct().count();
+        XYChart chart = new XYChartBuilder().width(1000).height(520)
+                .title(s.name() + " (" + set + "): " + what + ", " + seeds + " seeds")
+                .xAxisTitle("Local time").yAxisTitle("Success rate, %").build();
+        var st = style(chart);
+        st.setDatePattern("HH:mm");
+        st.setTimezone(TimeZone.getTimeZone(s.startTime().getOffset()));
 
         for (int i = 0; i < policies.size() && i < SERIES.length; i++) {
             Policies.Spec p = policies.get(i);

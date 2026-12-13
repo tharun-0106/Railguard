@@ -329,6 +329,13 @@ All on `scenarios/holdout`, ≥ 50 seeds, 95% bootstrap CIs, equal check budget 
 4. **Budget curve**: incident success rate vs status-check budget (50%, 75%, 100%, 125% of schedule baseline).
 5. **H4**: OPE bias/RMSE per estimator, normal vs incident windows, by cutoff delay.
 6. **Live**: Gatling p50/p99/p999 decision latency and throughput.
+   Load-test choices (approved before writing the load test):
+   - **Traffic.** Open model, one virtual user per payment intent, drawn from the baseline world with the simulator's own `OutcomeModel` (off-peak, no overload). The user sends `POST /v1/route`, then `POST /v1/outcomes`. A technical decline that the router lets cascade routes again. Pending and timeout attempts get their true outcome by webhook 2–20 s later (compressed), so nothing stays open. Status URLs are unset, so the rare check answers `UNAVAILABLE`.
+   - **Ladder.** A 30 s unmeasured warm-up runs at the first level's rate. Then each level of a roughly geometric ladder (10 … 2000 intents/s) has a 10 s ramp, a 60 s hold and a 15 s gap. Only requests started in a hold are measured. The ladder runs past SLO failures and stops after the first saturated level, so the table shows the whole latency curve.
+   - **Sustainable.** A level is sustainable when `/v1/route` p99 ≤ 50 ms and errors (non-2xx, timeout or connection failure, all endpoints) ≤ 0.1%. The max sustainable rate is the highest level that passes with every lower level passing too.
+   - **Saturated.** A level is saturated when errors exceed 1%, or when routes completed OK within the hold (whenever they started) fall below 95% of the offered rate per second, i.e. requests queue faster than the router clears them. The throughput limit is the highest level below the first saturated one.
+   - **Measurement.** Latency is measured client-side, inside the simulation, from just before the request to just after its response is handled. It goes into an HdrHistogram in µs per (level, endpoint).
+   - **One command.** `scripts\loadtest.cmd` builds, starts compose Postgres, drops and recreates a dedicated `loadtest` schema (`public` is never touched), starts the service jar (`-Xmx1g`, seed 42), runs the ladder and stops the service. It writes a generated section of `RESULTS.md` with the machine specs and `docs/results/live-loadtest.csv`. `mvnw.cmd -pl loadtest gatling:test` on its own targets an already running service at `-DbaseUrl`.
 7. **TLA+**: states explored, properties checked, broken variant rejected.
 
 ## 14. Honest limitations (README + report)

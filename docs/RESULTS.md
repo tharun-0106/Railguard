@@ -1833,3 +1833,57 @@ Limitations:
 - The model covers 1–2 intents, 2 PSPs, 2 attempts and 1 bank, with time in abstract ticks.
 - The token bucket is a fixed per-tick capacity with no burst.
 - TLC checks the rules as modelled. The Java classes are tied to them by tests and the simulator's auditor, not by refinement.
+
+<!-- BEGIN GENERATED live-loadtest -->
+## Live service: decision latency and throughput
+
+Reproduce with `scripts\loadtest.cmd` (`scripts/loadtest.sh`). This run: service started by the test on a fresh `loadtest` schema, 2026-12-13. Gatling 3.16.1, open model: one virtual user per payment intent, drawn from the baseline world (`scenarios/baseline.yaml`, seed 42): `POST /v1/route`, then `POST /v1/outcomes` with the outcome model's response; a technical decline that may cascade routes again; pending and timeout attempts get their final outcome by `POST /v1/webhooks/{psp}` 2–20 s later. After an unmeasured 30 s warm-up at the first level's rate, each level ramps for 10 s, holds for 60 s and pauses 15 s before the next; only requests started in the hold are measured. Latency is client-side (request sent to response handled), in ms.
+
+A level is **sustainable** when route p99 ≤ 50 ms and errors (non-2xx, timeout or connection failure, all endpoints) ≤ 0.10%. A level is **saturated** when errors exceed 1.00% or routes done/s (OK routes that finished in the hold) fall below 95% of the offered rate, i.e. requests queue faster than the router clears them. The ladder runs past SLO failures and stops after the first saturated level.
+
+| Offered intents/s | HTTP req/s sent | Routes done/s | Route p50 | Route p99 | Route p999 | Route max | Outcome p50 | Outcome p99 | Outcome p999 | Requests | Errors | SLO |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| 10 | 21 | 10 | 15.04 | 32.64 | 39.87 | 39.87 | 5.33 | 15.49 | 20.61 | 1231 | 0 (0.00%) | pass |
+| 15 | 31 | 15 | 9.58 | 24.43 | 32.50 | 32.50 | 4.05 | 7.98 | 19.66 | 1834 | 0 (0.00%) | pass |
+| 20 | 41 | 20 | 8.98 | 13.07 | 15.45 | 18.22 | 3.67 | 7.08 | 9.04 | 2443 | 0 (0.00%) | pass |
+| 30 | 61 | 30 | 7.98 | 12.94 | 17.18 | 20.45 | 3.37 | 7.15 | 13.00 | 3675 | 0 (0.00%) | pass |
+| 40 | 82 | 40 | 7.61 | 15.62 | 34.94 | 35.94 | 3.65 | 12.25 | 31.10 | 4908 | 0 (0.00%) | pass |
+| 50 | 102 | 50 | 47.04 | 1124.35 | 1163.26 | 1172.48 | 43.68 | 1102.85 | 1154.05 | 6111 | 0 (0.00%) | **fail** |
+| 60 | 123 | 61 | 7.06 | 357.89 | 374.53 | 377.60 | 3.88 | 354.82 | 375.04 | 7371 | 0 (0.00%) | **fail** |
+| 80 | 163 | 81 | 7.26 | 191.74 | 211.20 | 218.75 | 5.43 | 186.75 | 209.02 | 9782 | 0 (0.00%) | **fail** |
+| 100 | 192 | 90 | 3790.85 | 7364.61 | 7372.80 | 7376.90 | 3794.94 | 7364.61 | 7372.80 | 11548 | 0 (0.00%) | **fail**, saturated |
+| 150 | — | — | — | — | — | — | — | — | — | — | — | not run |
+| 200 | — | — | — | — | — | — | — | — | — | — | — | not run |
+| 300 | — | — | — | — | — | — | — | — | — | — | — | not run |
+| 400 | — | — | — | — | — | — | — | — | — | — | — | not run |
+| 600 | — | — | — | — | — | — | — | — | — | — | — | not run |
+| 800 | — | — | — | — | — | — | — | — | — | — | — | not run |
+| 1000 | — | — | — | — | — | — | — | — | — | — | — | not run |
+| 1500 | — | — | — | — | — | — | — | — | — | — | — | not run |
+| 2000 | — | — | — | — | — | — | — | — | — | — | — | not run |
+
+**Max sustainable rate: 40 intents/s** (82 HTTP req/s, 40 routing decisions/s), the highest level tested that meets the SLO along with every lower level. Route p50 / p99 / p999 there: 7.61 / 15.62 / 34.94 ms.
+
+**Throughput limit: 80 intents/s** (163 HTTP req/s), the highest level the router kept up with (the next level saturated). Route p50 / p99 / p999 there: 7.26 / 191.74 / 211.20 ms.
+
+Machine (load generator and service on the same host, sharing its CPU):
+
+- CPU: 11th Gen Intel(R) Core(TM) i5-11320H @ 3.20GHz
+- Logical cores: 8
+- RAM: 15.7 GiB
+- OS: Windows 11 10.0 (amd64)
+- JDK: Eclipse Adoptium 21.0.13.1+2-LTS
+- Postgres: 16.15 (compose)
+- Service JVM: -Xms1g -Xmx1g, virtual threads, default settings
+
+Per-level CSV: `docs/results/live-loadtest.csv`.
+<!-- END GENERATED live-loadtest -->
+
+**Reading the live numbers (hand-written; on the machine above, 2026-12-13).**
+- **The tail comes from Postgres, not routing.** A warm `/v1/route` spends about 14.5 ms in the service (Micrometer, sequential requests). About 10 ms of that is three Postgres round trips of about 3.2 ms each (Hikari usage time). Each request makes 3–5 synchronous writes inside the router's single lock (DESIGN §12).
+- **Docker Desktop adds most of the cost.** The same insert commits in about 0.8 ms inside the container, so its port forwarding on Windows adds about 2.4 ms per round trip.
+- **Stalls set the tail.** A 35 s JFR recording at 10 intents/s showed no GC, a nearly idle CPU, and 83 Postgres socket reads of 10–45 ms. Every request queued on the lock waits out each stall. That is why route p99 jumps between nearby levels: 50 intents/s failed in this run, then 60 and 80 recovered to under 400 ms.
+- **The max sustainable rate is not stable here.** Three full runs with the same command gave below 10 intents/s (10 failed at route p99 57.6 ms), 60 and 40 intents/s.
+  - The first two runs used earlier ladder rules. The first stopped at the first SLO failure. The second ran past failures but counted routes by start time, so it missed the queueing at 80–100 intents/s.
+  - The throughput limit was 80 intents/s in the run above, and the queue was already growing at 80–100 intents/s in the second run.
+- **Treat these as numbers for this dev setup.** A Linux host with local Postgres should do much better. A production design would take Postgres writes out of the lock.

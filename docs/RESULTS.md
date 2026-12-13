@@ -1784,3 +1784,52 @@ Approximate replay of the March 2025 UPI disruption: UPI success near 50-60% for
 ![Success rate over time, upi_2025_03_replay](charts/ope-holdout-upi_2025_03_replay.png)
 
 <!-- END GENERATED ope-holdout -->
+
+## TLA+ model of cascade and status checks
+
+`spec/Railguard.tla` models the cascade rules and the status-check gate (DESIGN §10). Routing and check allocation are left arbitrary, so every property holds for any policy and any allocator. It is a model of the rules, not of the Java code, and its NPCI limits are scaled down to ticks. The model was checked with TLC 2.19 (`tla2tools.jar` v1.7.4) on the dev machine (Windows 11, Temurin 21.0.13, 8 workers). Reproduce with `spec\run-tlc.cmd` (about 40 s); CI runs `spec/run-tlc.sh` on every pull request.
+
+| Model | Configuration | Checked | Distinct states | Depth | Time | Result |
+| --- | --- | --- | ---: | ---: | ---: | --- |
+| `Railguard.tla` | 2 intents, 2 PSPs, 1 shared bank, symmetry | `TypeOK`, `NoDoubleCharge`, `NoBusinessRetry`, `NoCascadeFromIndeterminate`, `ChecksWithinLimits` | 727,856 | 25 | 25 s | no error |
+| `Railguard.tla` | 1 intent, 2 PSPs, no symmetry | the five invariants + `EventuallyFinal` (liveness) | 2,622 | 15 | 4 s | no error |
+| `Railguard_broken.tla` | as the first row, cascade also on timeout | `TypeOK`, `NoDoubleCharge` | 227 (stopped at violation) | 5 | 2 s | **`NoDoubleCharge` violated** (TLC exit 12) |
+
+Limits in both main configurations:
+- at most 2 attempts per intent;
+- a cascade only within 1 tick of the first attempt;
+- no status check before an attempt is 1 tick old;
+- at most 2 checks per attempt in any 3 ticks;
+- 1 check per tick at the bank;
+- no non-customer checks in the peak tick of a 2-tick day.
+
+The liveness property needs fairness on status checks, and holds even if every webhook is lost. With 2 intents, liveness and no symmetry, the space is 2.9M distinct states, too slow for CI, so safety and liveness are checked in separate configurations.
+
+**Broken variant rejected.** The shortest counterexample, found by breadth-first search on one worker, has 5 states:
+
+| State | Action | Intent `i1` |
+| ---: | --- | --- |
+| 1 | initial | created |
+| 2 | `Begin` at `p1` | attempting |
+| 3 | `Respond`: timeout; the bank had in fact captured the payment | cascading (the bug: a timeout is indeterminate) |
+| 4 | `Begin` at `p2` | attempting |
+| 5 | `Respond`: success | succeeded; `p1` and `p2` both captured, so the customer is charged twice |
+
+**The model has teeth.** As a one-off local check, not part of CI, single rules were removed from the 1-intent configuration, and TLC caught each one as the matching property:
+
+| Rule removed | Property TLC reports violated |
+| --- | --- |
+| business decline cascades | `NoBusinessRetry` |
+| pending cascades | `NoCascadeFromIndeterminate` |
+| no minimum delay | `ChecksWithinLimits` |
+| no per-attempt window cap | `ChecksWithinLimits` |
+| no bank capacity | `ChecksWithinLimits` |
+| no peak-hour cap | `ChecksWithinLimits` |
+| no fairness on status checks | `EventuallyFinal`: a lost webhook leaves the intent indeterminate forever |
+
+Weak fairness on status checks is enough in the 1-intent configuration, where no other traffic competes for the bank. The model keeps strong fairness, which is what still holds once other intents take the bank's capacity.
+
+Limitations:
+- The model covers 1–2 intents, 2 PSPs, 2 attempts and 1 bank, with time in abstract ticks.
+- The token bucket is a fixed per-tick capacity with no burst.
+- TLC checks the rules as modelled. The Java classes are tied to them by tests and the simulator's auditor, not by refinement.

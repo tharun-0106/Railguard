@@ -214,6 +214,26 @@ Model one or a few payment intents, two PSPs, pending, lost webhooks, status che
 - **Liveness** (with fairness): every intent eventually reaches a final state if at least one of webhook or status check eventually succeeds.
 - Run with TLC in CI. Include a deliberately broken variant (cascade on timeout) that TLC must reject, to show the model has teeth.
 
+Implementation choices (approved before writing the spec):
+- **Scope.** `spec/Railguard.tla` mirrors `IntentCascade` and `StatusCheckGate`. Routing and check allocation are left arbitrary: the router may try any untried PSP, and may check any unresolved indeterminate attempt, customer-initiated or not, whenever the gate allows it. The rules are only guards, so the properties hold for every policy and allocator.
+- **Outcomes.** A timeout hides the bank's state: open, success or failed. A pending attempt is open until the bank settles it. A settled indeterminate attempt sends a webhook, which may be lost. A status check returns the bank's current state. `NoDoubleCharge` counts attempts whose bank state is success, i.e. money captured, whether or not the router knows.
+- **Time.** Time is discrete, and the NPCI constants are scaled down to ticks: no check before age 1, and at most 2 checks per attempt in any 3 ticks. These stand in for 90 s and 3 per 2 h, and the safety argument does not depend on the values. Ages saturate: an attempt's at MinDelay, frozen once its outcome is known, and the intent's time since its first attempt just past the user's time budget. Check times are kept as ages inside the window, and stop aging once the attempt is resolved, as the gate forgets it. Time can therefore run forever, which liveness needs, while the state space stays finite.
+- **Bank.** All intents share one bank, the worst case for contention. The token bucket becomes a capacity of 1 check per tick, with no burst. In peak ticks, non-customer checks are capped, at 0 in the checked configuration. Customer-initiated checks count toward the per-attempt cap.
+- **Configurations.** All use 2 PSPs, at most 2 attempts per intent, cascade only within 1 tick of the first attempt, and a 2-tick day with 1 peak tick.
+  - `Railguard.cfg` checks the safety invariants with 2 intents sharing the bank, under symmetry reduction over intents and PSPs.
+  - `Railguard_liveness.cfg` checks the invariants and liveness with 1 intent and no symmetry, which is unsound with liveness checking.
+  - The split keeps CI fast. One run with 2 intents, liveness and no symmetry has 2.9M distinct states, and took about 9 min for safety alone on 8 cores.
+  - Liveness is per intent, and another intent can only hold the bank for one tick at a time.
+- **Liveness.** Each intent eventually ends, and stays ended (`<>[]`). This holds under weak fairness of time, attempts, PSP responses, bank settlement and webhook delivery-or-loss, and **strong** fairness of status checks.
+  - A webhook may be lost every time; a check the gate allows again and again is eventually sent. That is the "status check eventually succeeds" case.
+  - Strong fairness is chosen because, with other traffic, a check's enabledness flickers with the bank's capacity.
+- **Broken variant.** `Railguard_broken.tla` extends the main module and defines `BrokenMayCascade`, which also cascades on a timeout. Its cfg substitutes it for `MayCascade`, so the two models cannot drift apart. It checks `NoDoubleCharge` rather than `NoCascadeFromIndeterminate`, so the counterexample shows the harm, not the rule restated. A late outcome of an attempt that is no longer the intent's current one, reachable only in the broken model, is recorded and leaves the intent's state alone.
+- **Tooling.** `spec/run-tlc.cmd` / `.sh` download `tla2tools.jar` v1.7.4 and verify its pinned SHA-256. They pass only if:
+  - both main configurations report no error, and
+  - the broken model exits with TLC's safety-violation code (12) and reports `NoDoubleCharge`.
+
+  The broken model runs on one worker, so its breadth-first counterexample is a shortest one and the same on every run.
+
 ## 11. Architecture
 
 ```mermaid

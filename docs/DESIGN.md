@@ -302,6 +302,23 @@ flowchart TB
 
 Tables (Flyway): `payment_intents`, `attempts`, `decisions` (with propensity), `status_checks`, `webhook_events`. Policy state in memory, rebuilt from recent rows on startup. The allocator runs as a scheduled task on virtual threads; the gate is the only status-API client.
 
+Implementation choices (approved before writing the service):
+- **Defaults.** Routing is `ts-pa`, the resolver is `voi`, and cascade is on (`CascadeRules.defaults()`). κ = 0. The outage detector runs as a shadow: it feeds health, metrics and the allocator's suspicion. Elimination is configurable but off by default, because of the open recovery-threshold issue (§8.5 results). The world defaults copy `scenarios/baseline.yaml`. The detector copies `config/detector.yaml`, and a test fails if the two drift apart.
+- **Budget.** `voi` earns 0.025 checks per routed intent, about what `ts+schedule` spends per intent in the simulator. Every check still goes through the gate.
+- **Status API.** `GET {statusUrl}/{attemptKey}` per PSP, answering `{"status", "declineCode"}`. An error, a timeout, an unreadable answer or a PSP without a URL counts as `UNAVAILABLE` and is recorded. There is no customer-initiated check endpoint.
+- **Ids.** The client sends `intentId` as a positive long. The attempt key is `<intentId>-<n>`. The service derives the amount band and hour of day (zone offset +05:30). Unknown banks are refused, because the gate needs their capacity.
+- **Threads and time.** One instance. Router-core classes run under one lock, and every database write happens inside it. Router time never goes back. Resolver tasks go into the router's own queue, and every due task runs in time order before any other operation, as in the simulator's event loop. A timer on virtual threads only wakes the router.
+- **Order.** Every observation (PSP response, webhook, status-check answer) and every check sent takes the next sequence number, stored with the row.
+- **Rebuild.** At startup the router replays, in sequence order, everything from the last 4 h, plus every open intent and open attempt of any age:
+  - the policy and detector observe the same outcomes;
+  - the allocator's survival estimator gets the same openings and resolutions;
+  - the gate gets the same checks, with its client muted, so per-attempt windows and token buckets come back exactly;
+  - the resolver takes back its open attempts and their check history (`BudgetedResolver.restore`), with credit = 0.025 × first attempts in the window − allocator checks in the window, at least 0.
+
+  The detector's 60-min reference rate loses evidence older than 4 h.
+- **Edge cases.** A webhook that arrives before the attempt's pending response is stored, then applied when that response comes. An identical repeated response returns 200; a conflicting one returns 409. Webhooks are deduplicated on (PSP, event id).
+- **Errors.** problem+json: 400 for invalid content, 404 for unknown ids, 409 when the cascade state refuses the request.
+
 ## 13. Experiments and results to publish (docs/RESULTS.md)
 
 All on `scenarios/holdout`, ≥ 50 seeds, 95% bootstrap CIs, equal check budget where resolvers are compared.

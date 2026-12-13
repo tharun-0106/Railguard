@@ -79,7 +79,7 @@ router-core/   routing policies, pending-aware posteriors, outage detector, stat
 ope/           off-policy evaluation (pure Java; not built yet)
 experiments/   runner: seeds × scenarios × policies → CSV, docs/RESULTS.md, charts, bootstrap CIs
 service/       Spring Boot service: Actuator, Prometheus metrics, Flyway/Postgres
-loadtest/      Gatling load tests (not built yet)
+loadtest/      Gatling load test of the live router: latency and max sustainable rate
 scenarios/     YAML scenarios: train/ (tuning) and holdout/ (reporting)
 config/        frozen outage-detector thresholds, tuned on train scenarios only
 docs/          DESIGN.md (full design), RESULTS.md (generated results), charts/, results/ (CSVs)
@@ -113,6 +113,7 @@ Useful options:
 - **Scope:** `--only <scenario>`, `--intents N`, `--seeds N`.
 - **Detector tuning:** `--set train --tune` re-tunes the outage detector on train scenarios only.
 - **Other scripts:** `scripts\simulate.cmd` runs one calibrated simulated day; `scripts\audit.cmd` runs the invariant audit.
+- **Load test:** `scripts\loadtest.cmd` (needs Docker) starts Postgres, runs the live service under a Gatling rate ladder and writes the latency table to `docs/RESULTS.md`. Set `RAILGUARD_PORT` / `RAILGUARD_DB_PORT` if 8080 / 5432 are taken.
 
 ## Related work
 

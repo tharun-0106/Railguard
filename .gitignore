@@ -19,3 +19,7 @@ Thumbs.db
 
 # Local env
 .env
+
+# TLC: downloaded tla2tools.jar, logs and state files
+spec/lib/
+spec/out/

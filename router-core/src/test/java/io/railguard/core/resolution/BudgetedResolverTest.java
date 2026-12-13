@@ -36,6 +36,7 @@ class BudgetedResolverTest {
         final ToDoubleFunction<PendingAttempt> score;
         final List<Long> opened = new ArrayList<>();
         final List<Long> resolved = new ArrayList<>();
+        final List<CheckCandidate> scored = new ArrayList<>();
 
         StubAllocator(ToDoubleFunction<PendingAttempt> score) {
             this.score = score;
@@ -58,6 +59,7 @@ class BudgetedResolverTest {
 
         @Override
         public void score(List<CheckCandidate> candidates, long nowMillis, double[] scores) {
+            scored.addAll(candidates);
             for (int i = 0; i < candidates.size(); i++) {
                 scores[i] = score.applyAsDouble(candidates.get(i).attempt());
             }
@@ -276,5 +278,56 @@ class BudgetedResolverTest {
         for (Rule rule : Rule.values()) {
             assertThat(gate.deferred(rule)).isZero();
         }
+    }
+    @Test
+    void restoreResumesOpenAttemptsWithTheirHistoryAndCredit() {
+        StatusCheckGate gate = gate(100);
+        PendingAttempt checkedTwice = pending(1, 0, T0);
+        PendingAttempt neverChecked = pending(2, 0, T0);
+        // the gate already holds the check history (the live service replays it before restoring)
+        scheduler.now = T0 + 90_000;
+        gate.request(new StatusCheckGate.CheckRequest(1, "bank-0", T0, false), T0 + 90_000);
+        scheduler.now = T0 + 600_000;
+        gate.request(new StatusCheckGate.CheckRequest(1, "bank-0", T0, false), T0 + 600_000);
+        checks.clear();
+        StubAllocator allocator = new StubAllocator(a -> a.attemptId());
+        BudgetedResolver r = resolver(gate, allocator, 0);
+
+        r.restore(List.of(new BudgetedResolver.Restored(checkedTwice, 2, T0 + 600_000),
+                new BudgetedResolver.Restored(neverChecked, 0, CheckCandidate.NEVER)), 2 * ONE, T0 + 700_500);
+
+        assertThat(r.openCount()).isEqualTo(2);
+        assertThat(r.creditMicros()).isEqualTo(2 * ONE);
+        assertThat(allocator.opened).as("the caller replays openings itself").isEmpty();
+        scheduler.runUntil(T0 + 701_000);
+        assertThat(checks).containsExactly(new Check(T0 + 701_000, 2), new Check(T0 + 701_000, 1));
+        assertThat(allocator.scored).anySatisfy(c -> {
+            assertThat(c.attempt().attemptId()).isEqualTo(1);
+            assertThat(c.checksSent()).isEqualTo(2);
+            assertThat(c.lastCheckAt()).isEqualTo(T0 + 600_000);
+            assertThat(c.checksLeft()).isEqualTo(1);
+        });
+        assertThat(r.creditMicros()).isZero();
+        r.onResolved(1, Outcome.SUCCESS, T0 + 702_000);
+        assertThat(allocator.resolved).containsExactly(1L);
+    }
+
+    @Test
+    void restoreNeedsAFreshResolver() {
+        BudgetedResolver r = resolver(gate(100), new StubAllocator(a -> 0), ONE);
+        r.onIndeterminate(pending(1, 0, T0), T0 + 1_000);
+        assertThatThrownBy(() -> r.restore(List.of(), 0, T0 + 2_000)).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> new BudgetedResolver.Restored(pending(2, 0, T0), 1, CheckCandidate.NEVER))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void restoreWithNothingOpenDoesNotTick() {
+        BudgetedResolver r = resolver(gate(100), new StubAllocator(a -> 0), ONE);
+        r.restore(List.of(), 3 * ONE, T0);
+        assertThat(scheduler.queue).isEmpty();
+        r.onIndeterminate(pending(1, 0, T0), T0 + 1_000);
+        scheduler.runUntil(T0 + 90_000);
+        assertThat(checks).containsExactly(new Check(T0 + 90_000, 1));
     }
 }

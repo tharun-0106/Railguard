@@ -25,3 +25,61 @@ management:
     health:
       probes:
         enabled: true
+  metrics:
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true
+
+# Live router (RailguardProperties). The world copies scenarios/baseline.yaml; the detector block
+# copies the frozen config/detector.yaml (a unit test fails if they drift apart).
+railguard:
+  # seed: 42            # unset: drawn at startup and logged
+  zone-offset: "+05:30"
+  psps:
+    - { id: psp-a, fee-paise: 150 }
+    - { id: psp-b, fee-paise: 120 }
+    - { id: psp-c, fee-paise: 100 }
+    - { id: psp-d, fee-paise: 180 }
+    # status-url: http://psp-a.example/status   (GET {status-url}/{attemptKey}; none: checks answer "unavailable")
+  banks:
+    - { id: bank-a, status-api-capacity-per-second: 100 }
+    - { id: bank-b, status-api-capacity-per-second: 80 }
+    - { id: bank-c, status-api-capacity-per-second: 60 }
+    - { id: bank-d, status-api-capacity-per-second: 60 }
+    - { id: bank-e, status-api-capacity-per-second: 40 }
+    - { id: bank-f, status-api-capacity-per-second: 30 }
+    - { id: bank-g, status-api-capacity-per-second: 25 }
+    - { id: bank-h, status-api-capacity-per-second: 20 }
+  amount-bands: [50000, 500000]   # small < Rs 500 <= medium < Rs 5,000 <= large
+  limits:
+    min-delay: 90s
+    max-checks-per-attempt: 3
+    window: 2h
+    token-rate-fraction: 0.5
+    burst-seconds: 2
+    peak-non-customer-fraction: 0.25
+  peak-windows: ["10:00-13:00", "17:00-21:30"]
+  routing:
+    policy: ts-pa
+    kappa: 0
+    eliminate: false
+  detector:
+    shift: 0.02
+    alarm-threshold: 12
+    down-threshold: 24
+    recovery-threshold: 3
+    cooldown: 300000ms
+    reference-half-life: 3600000ms
+    prior-rate: 0.01
+    prior-weight: 50
+    min-rate: 0.002
+    probe-share: 0.05
+  resolver:
+    type: voi
+    checks-per-intent: 0.025
+    tick: 1s
+    status-timeout: 2s
+  cascade:
+    max-attempts: 2
+    user-budget: 60s
+  rebuild-window: 4h

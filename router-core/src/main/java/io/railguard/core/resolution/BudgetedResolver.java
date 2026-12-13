@@ -119,11 +119,63 @@ public final class BudgetedResolver implements PendingResolver {
             throw new IllegalStateException("attempt " + attempt.attemptId() + " is already open");
         }
         allocator.opened(attempt, nowMillis);
+        startTicking(nowMillis);
+    }
+
+    private void startTicking(long nowMillis) {
         if (!ticking) {
             ticking = true;
             long next = Math.floorDiv(nowMillis, tickMillis) * tickMillis + tickMillis;
             scheduler.at(next, () -> tick(next));
         }
+    }
+
+    /**
+     * An attempt that was open before a restart, with the checks sent for it so far.
+     *
+     * @param lastCheckAt when the last check was sent, or {@link CheckCandidate#NEVER} if none was
+     */
+    public record Restored(PendingAttempt attempt, int checksSent, long lastCheckAt) {
+        public Restored {
+            Objects.requireNonNull(attempt, "attempt");
+            if (checksSent < 0 || (checksSent == 0) != (lastCheckAt == CheckCandidate.NEVER)) {
+                throw new IllegalArgumentException("checksSent must be >= 0, and lastCheckAt NEVER exactly when 0");
+            }
+        }
+    }
+
+    /**
+     * Rebuilds the resolver's state after a restart (live service): the attempts still open, with their
+     * check history, and the unspent credit. The allocator is not told of the attempts again: the caller
+     * has already replayed their openings, in time order, into it. The gate must already hold their
+     * check times. Ticking starts at the next tick boundary after {@code nowMillis} if anything is open.
+     *
+     * @throws IllegalStateException if the resolver already has open attempts or credit
+     */
+    public void restore(List<Restored> attempts, long creditMicros, long nowMillis) {
+        if (!open.isEmpty() || credit != 0 || ticking) {
+            throw new IllegalStateException("restore needs a fresh resolver");
+        }
+        if (creditMicros < 0) {
+            throw new IllegalArgumentException("creditMicros must be >= 0: " + creditMicros);
+        }
+        for (Restored r : attempts) {
+            Open o = new Open(r.attempt());
+            o.sent = r.checksSent();
+            o.lastCheckAt = r.lastCheckAt();
+            if (open.putIfAbsent(r.attempt().attemptId(), o) != null) {
+                throw new IllegalArgumentException("attempt " + r.attempt().attemptId() + " restored twice");
+            }
+        }
+        credit = creditMicros;
+        if (!open.isEmpty()) {
+            startTicking(nowMillis);
+        }
+    }
+
+    /** Unspent micro-credits. */
+    public long creditMicros() {
+        return credit;
     }
 
     @Override

@@ -304,7 +304,9 @@ public final class ResultsWriter {
 
     /**
      * Replaces the marked section of {@code document}, or appends it if the markers are absent. The
-     * text outside the markers is kept byte for byte.
+     * text outside the markers is kept byte for byte. The line break after the end marker belongs to the
+     * section, whether it is {@code \n} or {@code \r\n} (a Windows checkout), so replacing a section
+     * twice gives the same document.
      */
     static String replaceSection(String document, String label, String section) {
         String begin = "<!-- BEGIN GENERATED " + label + " -->";
@@ -319,7 +321,9 @@ public final class ResultsWriter {
             return document + sep + section;
         }
         int after = to + end.length();
-        if (after < document.length() && document.charAt(after) == '\n') {
+        if (document.startsWith("\r\n", after)) {
+            after += 2;
+        } else if (document.startsWith("\n", after)) {
             after++;
         }
         return document.substring(0, from) + section + document.substring(after);

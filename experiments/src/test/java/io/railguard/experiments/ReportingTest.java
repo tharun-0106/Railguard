@@ -67,6 +67,20 @@ class ReportingTest {
     }
 
     @Test
+    void sectionReplacementIsStableOnCrlfCheckouts() {
+        String section = "<!-- BEGIN GENERATED x -->\nnew\n<!-- END GENERATED x -->\n";
+        // a Windows checkout (core.autocrlf) turns every line break of the committed file into \r\n
+        String atEnd = "# R\r\n\r\n<!-- BEGIN GENERATED x -->\r\nnew\r\n<!-- END GENERATED x -->\r\n";
+        String inMiddle = atEnd + "\r\n## Later\r\n";
+
+        assertThat(ResultsWriter.replaceSection(atEnd, "x", section)).isEqualTo("# R\r\n\r\n" + section);
+        assertThat(ResultsWriter.replaceSection(inMiddle, "x", section))
+                .isEqualTo("# R\r\n\r\n" + section + "\r\n## Later\r\n");
+        String once = ResultsWriter.replaceSection(atEnd, "x", section);
+        assertThat(ResultsWriter.replaceSection(once, "x", section)).isEqualTo(once);
+    }
+
+    @Test
     void quantileIsNearestRankCappedAtTheHorizon() {
         long[] sorted = {1, 2, 3, 4, Long.MAX_VALUE};
 

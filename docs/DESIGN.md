@@ -337,6 +337,10 @@ All on `scenarios/holdout`, ≥ 50 seeds, 95% bootstrap CIs, equal check budget 
    - **Measurement.** Latency is measured client-side, inside the simulation, from just before the request to just after its response is handled. It goes into an HdrHistogram in µs per (level, endpoint).
    - **One command.** `scripts\loadtest.cmd` builds, starts compose Postgres, drops and recreates a dedicated `loadtest` schema (`public` is never touched), starts the service jar (`-Xmx1g`, seed 42), runs the ladder and stops the service. It writes a generated section of `RESULTS.md` with the machine specs and `docs/results/live-loadtest.csv`. `mvnw.cmd -pl loadtest gatling:test` on its own targets an already running service at `-DbaseUrl`.
 7. **TLA+**: states explored, properties checked, broken variant rejected.
+8. **Key results and reproduction** (the README's table; approved before the run):
+   - **Run.** One holdout run, `--seeds 50 --intents 100000 --report key-results`, with the policies `ts-pa+schedule`, `ts-pa+schedule+cascade`, `ts+schedule`, `ts-pa+voi`, `ts-pa+voi+cascade`, `ts+naive`, in that order. `ts-pa+schedule` comes first, so it is the reference for the cascade comparisons. Allocator comparisons stay paired against `ts+schedule`, the budget reference.
+   - **Overlap with earlier sections.** Runs are deterministic, and bootstrap streams are seeded per (scenario, policy, metric). So every policy except `ts-pa+voi+cascade` reproduces its published numbers exactly. `ts-pa+voi+cascade` is the live service's default setup, and is reported whatever it shows.
+   - **Check.** `scripts\reproduce.cmd` / `.sh` take no arguments. They rerun that command into `docs/`, then `git diff --ignore-cr-at-eol --exit-code` the generated section of `RESULTS.md` and the two `key-results-holdout` CSVs against the committed files. They print `REPRODUCED` only if there is no difference. Charts are rewritten but not compared, because font rendering differs between machines.
 
 ## 14. Honest limitations (README + report)
 
